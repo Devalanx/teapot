@@ -1,0 +1,360 @@
+package store
+
+import (
+	"sort"
+	"strings"
+	"sync"
+)
+
+// Store is the persistence boundary. Implementations must be safe for concurrent
+// use. No method ever handles a secret value.
+type Store interface {
+	// Services and environments.
+	UpsertService(name string) (*Service, error)
+	GetService(name string) (*Service, bool)
+	ListServices() []*Service
+	DeleteService(name string) error
+	SetServiceAuth(service string, auth *Injection) error
+	SetServiceAuthFlow(service string, flow *AuthFlow) error
+	UpsertEnv(service string, env Env) error
+	DeleteEnv(service, env string) error
+	SetServiceEnvironment(service, environment string) error
+	// Global environments (names) shared by all services.
+	GlobalEnvs() []GlobalEnv
+	SetGlobalEnvs(envs []GlobalEnv) error
+	// MoveAlwaysApproved re-keys persisted approvals when an env is renamed.
+	MoveAlwaysApproved(service, oldEnv, newEnv string) error
+	GetEnv(service, env string) (Env, bool)
+	SetSecretDisabled(service, env, name string, disabled bool) error
+	IsSecretDisabled(service, env, name string) bool
+
+	// Activity log.
+	AppendActivity(a Activity) (int64, error)
+	GetActivity(id int64) (Activity, bool)
+	ListActivity(f ActivityFilter) []Activity
+	DeleteActivity(id int64) error
+	// LatestSuccess returns the newest successful activity for a code — that code's
+	// canonical definition. ok is false if none succeeded yet.
+	LatestSuccess(code string) (Activity, bool)
+
+	// Persisted "always" approvals, keyed service\x00env\x00code.
+	SetAlwaysApproved(key string, on bool) error
+	IsAlwaysApproved(key string) bool
+}
+
+// ActivityFilter narrows ListActivity. Zero value matches everything. Results are
+// newest-first; Limit 0 means no limit.
+type ActivityFilter struct {
+	Service string
+	Env     string
+	Code    string
+	Limit   int
+}
+
+// Memory is an in-memory Store for tests and ephemeral runs.
+type Memory struct {
+	mu         sync.RWMutex
+	services   map[string]*Service
+	acts       []Activity
+	nextID     int64
+	disabledSc map[string]bool // keyed service\x00env\x00name
+	alwaysOK   map[string]bool // persisted "always" approvals, keyed service\x00env\x00code
+	globalEnvs []GlobalEnv     // nil = DefaultGlobalEnvs
+}
+
+// NewMemory returns an empty in-memory store.
+func NewMemory() *Memory {
+	return &Memory{services: map[string]*Service{}, disabledSc: map[string]bool{}, alwaysOK: map[string]bool{}}
+}
+
+func secKey(service, env, name string) string { return service + "\x00" + env + "\x00" + name }
+
+func (m *Memory) SetSecretDisabled(service, env, name string, disabled bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if disabled {
+		m.disabledSc[secKey(service, env, name)] = true
+	} else {
+		delete(m.disabledSc, secKey(service, env, name))
+	}
+	return nil
+}
+
+func (m *Memory) IsSecretDisabled(service, env, name string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.disabledSc[secKey(service, env, name)]
+}
+
+func (m *Memory) UpsertService(name string) (*Service, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.services[name]; ok {
+		return s, nil
+	}
+	s := &Service{Name: name, Envs: map[string]Env{}}
+	m.services[name] = s
+	return s, nil
+}
+
+func (m *Memory) GetService(name string) (*Service, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.services[name]
+	if !ok {
+		return nil, false
+	}
+	return cloneService(s), true
+}
+
+func (m *Memory) ListServices() []*Service {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]*Service, 0, len(m.services))
+	for _, s := range m.services {
+		out = append(out, cloneService(s))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
+	return out
+}
+
+func (m *Memory) UpsertEnv(service string, env Env) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.services[service]
+	if !ok {
+		s = &Service{Name: service, Envs: map[string]Env{}}
+		m.services[service] = s
+	}
+	if env.Hosts == nil {
+		env.Hosts = []string{}
+	}
+	s.Envs[env.Name] = env
+	return nil
+}
+
+func (m *Memory) DeleteEnv(service, env string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if s, ok := m.services[service]; ok {
+		delete(s.Envs, env)
+	}
+	for k := range m.disabledSc {
+		if strings.HasPrefix(k, service+"\x00"+env+"\x00") {
+			delete(m.disabledSc, k)
+		}
+	}
+	return nil
+}
+
+func (m *Memory) SetServiceEnvironment(service, environment string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.services[service]
+	if !ok {
+		s = &Service{Name: service, Envs: map[string]Env{}}
+		m.services[service] = s
+	}
+	s.Environment = environment
+	return nil
+}
+
+func (m *Memory) GlobalEnvs() []GlobalEnv {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	src := m.globalEnvs
+	if src == nil {
+		src = DefaultGlobalEnvs
+	}
+	out := make([]GlobalEnv, len(src))
+	for i, g := range src {
+		out[i] = g
+		if g.ByKind != nil {
+			out[i].ByKind = map[string]string{}
+			for k, v := range g.ByKind {
+				out[i].ByKind[k] = v
+			}
+		}
+	}
+	return out
+}
+
+func (m *Memory) SetGlobalEnvs(envs []GlobalEnv) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.globalEnvs = append([]GlobalEnv{}, envs...)
+	return nil
+}
+
+func (m *Memory) MoveAlwaysApproved(service, oldEnv, newEnv string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	pre := service + "\x00" + oldEnv + "\x00"
+	for k, v := range m.alwaysOK {
+		if strings.HasPrefix(k, pre) {
+			delete(m.alwaysOK, k)
+			m.alwaysOK[service+"\x00"+newEnv+"\x00"+strings.TrimPrefix(k, pre)] = v
+		}
+	}
+	return nil
+}
+
+func (m *Memory) SetServiceAuth(service string, auth *Injection) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.services[service]
+	if !ok {
+		s = &Service{Name: service, Envs: map[string]Env{}}
+		m.services[service] = s
+	}
+	s.Auth = auth
+	return nil
+}
+
+func (m *Memory) SetServiceAuthFlow(service string, flow *AuthFlow) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.services[service]
+	if !ok {
+		s = &Service{Name: service, Envs: map[string]Env{}}
+		m.services[service] = s
+	}
+	s.Flow = flow
+	return nil
+}
+
+func (m *Memory) DeleteService(name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.services, name)
+	for k := range m.disabledSc {
+		if strings.HasPrefix(k, name+"\x00") {
+			delete(m.disabledSc, k)
+		}
+	}
+	return nil
+}
+
+func (m *Memory) DeleteActivity(id int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i, a := range m.acts {
+		if a.ID == id {
+			m.acts = append(m.acts[:i], m.acts[i+1:]...)
+			return nil
+		}
+	}
+	return nil
+}
+
+func (m *Memory) SetAlwaysApproved(key string, on bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if on {
+		m.alwaysOK[key] = true
+	} else {
+		delete(m.alwaysOK, key)
+	}
+	return nil
+}
+
+func (m *Memory) IsAlwaysApproved(key string) bool {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.alwaysOK[key]
+}
+
+func (m *Memory) GetEnv(service, env string) (Env, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	s, ok := m.services[service]
+	if !ok {
+		return Env{}, false
+	}
+	e, ok := s.Envs[env]
+	if ok && e.SSH != nil { // don't hand out a pointer into the store
+		ssh := *e.SSH
+		ssh.ReadOnly = append([]string(nil), ssh.ReadOnly...)
+		e.SSH = &ssh
+	}
+	return e, ok
+}
+
+func (m *Memory) AppendActivity(a Activity) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nextID++
+	a.ID = m.nextID
+	m.acts = append(m.acts, a)
+	return a.ID, nil
+}
+
+func (m *Memory) GetActivity(id int64) (Activity, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, a := range m.acts {
+		if a.ID == id {
+			return a, true
+		}
+	}
+	return Activity{}, false
+}
+
+func (m *Memory) ListActivity(f ActivityFilter) []Activity {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Activity, 0)
+	for i := len(m.acts) - 1; i >= 0; i-- { // newest-first
+		a := m.acts[i]
+		if f.Service != "" && a.Service != f.Service {
+			continue
+		}
+		if f.Env != "" && a.Env != f.Env {
+			continue
+		}
+		if f.Code != "" && a.Code != f.Code {
+			continue
+		}
+		out = append(out, a)
+		if f.Limit > 0 && len(out) >= f.Limit {
+			break
+		}
+	}
+	return out
+}
+
+func (m *Memory) LatestSuccess(code string) (Activity, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for i := len(m.acts) - 1; i >= 0; i-- {
+		if m.acts[i].Code == code && m.acts[i].Success {
+			return m.acts[i], true
+		}
+	}
+	return Activity{}, false
+}
+
+func cloneService(s *Service) *Service {
+	cp := &Service{Name: s.Name, Environment: s.Environment, Envs: make(map[string]Env, len(s.Envs))}
+	if s.Auth != nil {
+		a := *s.Auth
+		cp.Auth = &a
+	}
+	if s.Flow != nil {
+		f := *s.Flow
+		cp.Flow = &f
+	}
+	for k, v := range s.Envs {
+		hosts := append([]string(nil), v.Hosts...)
+		v.Hosts = hosts
+		if v.SSH != nil {
+			ssh := *v.SSH
+			ssh.ReadOnly = append([]string(nil), ssh.ReadOnly...)
+			v.SSH = &ssh
+		}
+		cp.Envs[k] = v
+	}
+	return cp
+}
+
+var _ Store = (*Memory)(nil)

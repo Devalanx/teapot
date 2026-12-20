@@ -1,0 +1,186 @@
+// Package store persists everything that is NOT a secret value: services and their
+// environments (domain allowlist + access level) and the activity log keyed by a
+// stable per-API code. The catalog of "what APIs exist" is derived from the
+// activity log (latest successful call per code), not authored.
+//
+// Store is an interface; an in-memory implementation lives here for fast tests and
+// ephemeral use, and a SQLite implementation is added behind the same interface.
+package store
+
+import (
+	"encoding/json"
+	"sort"
+	"time"
+
+	"github.com/elitesoft/teapot/internal/policy"
+)
+
+// Env is one environment of a service: where the agent may reach and at what access
+// level. Hosts is the exfil guard — empty means unrestricted, non-empty means only
+// those hosts may be targeted.
+type Env struct {
+	Name     string        `json:"name"`
+	BaseURL  string        `json:"base_url,omitempty"` // convenience; the agent may also send a full URL
+	Hosts    []string      `json:"hosts"`              // allowlist (hostnames, no port); empty = unrestricted
+	Access   policy.Access `json:"access"`
+	Disabled bool          `json:"disabled,omitempty"` // a disabled env rejects all agent calls
+	SSH      *SSHEndpoint  `json:"ssh,omitempty"`      // set = this env is an SSH target
+}
+
+// SSHEndpoint makes an env an SSH target. HostKey is the human-confirmed pinned
+// server key (authorized_keys form). ReadOnly lists command prefixes the agent may
+// run without approval in a guarded env; nil = policy.DefaultReadOnly. Credentials
+// live in the vault as SSH_KEY (+ optional SSH_KEY_PASSPHRASE) or SSH_PASSWORD.
+type SSHEndpoint struct {
+	Addr     string   `json:"addr"`
+	User     string   `json:"user"`
+	HostKey  string   `json:"host_key,omitempty"`
+	KeyFile  string   `json:"key_file,omitempty"` // private key used in place (e.g. ~/.ssh/id_ed25519); wins over a stored SSH_KEY
+	ReadOnly []string `json:"read_only,omitempty"`
+}
+
+// Service is an API the agent calls, with one or more environments. Auth is the
+// service's default credential SHAPE (mode + slot + secret NAME), configured once by
+// the human and auto-applied to every call so the agent never handles secrets. The
+// secret VALUE differs per environment (stored in the vault); Auth holds only the
+// name. nil Auth means no default auth.
+type Service struct {
+	Name string `json:"name"`
+	// Environment tags an SSH server with one of the global environments
+	// (e.g. prod). API services instead have one Env per global environment.
+	Environment string         `json:"environment,omitempty"`
+	Auth        *Injection     `json:"auth,omitempty"`
+	Flow        *AuthFlow      `json:"auth_flow,omitempty"`
+	Envs        map[string]Env `json:"envs"`
+}
+
+// AuthFlow makes a service self-authenticating: when a call needs a token and none is
+// cached, Teapot replays the auth request (the latest successful activity for Code,
+// which mints the token) INTERNALLY — the agent never calls it and never sees the
+// token. The minted token is cached write-only and injected as a bearer on later
+// calls. Code is the auth request's stable code; TokenField/ExpiresField are the JSON
+// keys to read from its response (default access_token / expires_in).
+type AuthFlow struct {
+	Code         string `json:"code"`
+	TokenField   string `json:"token_field,omitempty"`
+	ExpiresField string `json:"expires_field,omitempty"`
+}
+
+// Injection describes how a secret is placed into a request, WITHOUT the value.
+// Mode ∈ {bearer, basic, header, query}. Key is the header name, query key, or
+// basic-auth username as appropriate. Secret is the secret NAME (never the value),
+// so an activity can be replayed/exported as a {{Secret}} placeholder.
+type Injection struct {
+	Mode   string `json:"mode"`
+	Key    string `json:"key,omitempty"`
+	Secret string `json:"secret"`
+}
+
+// Activity is one logged call. The response body is already redacted and capped,
+// and request headers never contain a secret value (injections are recorded
+// symbolically). Keyed (logically) by Code: the latest successful activity for a
+// code is that API's canonical definition.
+type Activity struct {
+	ID         int64             `json:"id"`
+	Code       string            `json:"code"`
+	Service    string            `json:"service"`
+	Env        string            `json:"env"`
+	Method     string            `json:"method"`
+	URL        string            `json:"url"`
+	ReqHeaders map[string]string `json:"req_headers,omitempty"`
+	ReqBody    string            `json:"req_body,omitempty"`
+	Injections []Injection       `json:"injections,omitempty"` // symbolic auth, no values
+	Decision   string            `json:"decision"`             // allow | ask | deny
+	Status     int               `json:"status"`
+	Success    bool              `json:"success"`
+	RespBody   string            `json:"resp_body,omitempty"` // redacted + capped
+	At         time.Time         `json:"at"`
+}
+
+// EnvNames lists a service's environments: the standard local/dev/stg/prod first
+// (those present), then any others (e.g. "default" for an SSH server) sorted.
+func EnvNames(s *Service) []string {
+	var out []string
+	std := []string{"local", "dev", "stg", "prod"}
+	for _, n := range std {
+		if _, ok := s.Envs[n]; ok {
+			out = append(out, n)
+		}
+	}
+	var rest []string
+	for n := range s.Envs {
+		if n != "local" && n != "dev" && n != "stg" && n != "prod" {
+			rest = append(rest, n)
+		}
+	}
+	sort.Strings(rest)
+	return append(out, rest...)
+}
+
+// GlobalEnv is one environment shared by all services, with the agent's default
+// access level there: Access for every type, ByKind overriding it per type
+// ("ssh", "api", …). Defaults apply to things set up AFTER they're chosen.
+type GlobalEnv struct {
+	Name   string            `json:"name"`
+	Access string            `json:"access,omitempty"`  // "" = built-in default for the name
+	ByKind map[string]string `json:"by_kind,omitempty"` // kind → access; missing = Access
+}
+
+// UnmarshalJSON also accepts the older plain-name form ("prod").
+func (g *GlobalEnv) UnmarshalJSON(b []byte) error {
+	var name string
+	if json.Unmarshal(b, &name) == nil {
+		*g = GlobalEnv{Name: name}
+		return nil
+	}
+	type plain GlobalEnv
+	return json.Unmarshal(b, (*plain)(g))
+}
+
+// AccessFor is the default access for a kind of service in this environment.
+func (g GlobalEnv) AccessFor(kind string) policy.Access {
+	v := g.ByKind[kind]
+	if v == "" {
+		v = g.Access
+	}
+	if a, ok := policy.ParseAccess(v); ok {
+		return a
+	}
+	return DefaultAccess(g.Name)
+}
+
+// DefaultGlobalEnvs is the starting list of environments shared by all services.
+var DefaultGlobalEnvs = []GlobalEnv{{Name: "local"}, {Name: "dev"}, {Name: "stg"}, {Name: "prod"}}
+
+// EnvNames of a global list.
+func GlobalEnvNames(gs []GlobalEnv) []string {
+	out := make([]string, 0, len(gs))
+	for _, g := range gs {
+		out = append(out, g.Name)
+	}
+	return out
+}
+
+// DefaultAccess is the starting AI-access level for a new environment name:
+// local open, dev guarded, anything else (stg, prod, custom) ask.
+func DefaultAccess(env string) policy.Access {
+	switch env {
+	case "local":
+		return policy.Open
+	case "dev":
+		return policy.Guarded
+	}
+	return policy.Ask
+}
+
+// DefaultEnvs returns the recommended starter environments for a new service:
+// local (open) / dev (guarded) / stg (ask) / prod (ask). Hosts are left empty for
+// the human to fill with the real allowed host per env.
+func DefaultEnvs() []Env {
+	return []Env{
+		{Name: "local", Hosts: []string{}, Access: policy.Open},
+		{Name: "dev", Hosts: []string{}, Access: policy.Guarded},
+		{Name: "stg", Hosts: []string{}, Access: policy.Ask},
+		{Name: "prod", Hosts: []string{}, Access: policy.Ask},
+	}
+}

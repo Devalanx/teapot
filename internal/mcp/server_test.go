@@ -1,0 +1,141 @@
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	msdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/elitesoft/teapot/internal/engine"
+	"github.com/elitesoft/teapot/internal/httpexec"
+	"github.com/elitesoft/teapot/internal/policy"
+	"github.com/elitesoft/teapot/internal/redact"
+	"github.com/elitesoft/teapot/internal/store"
+	"github.com/elitesoft/teapot/internal/vault"
+)
+
+func testEngine(t *testing.T) *engine.Engine {
+	t.Helper()
+	red := redact.New()
+	v, err := vault.Open(&vault.MemPersister{}, "pw", red)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return engine.New(engine.Config{Store: store.NewMemory(), Vault: v, Redactor: red, Executor: httpexec.New()})
+}
+
+func connect(t *testing.T, eng *engine.Engine) (*msdk.ClientSession, context.Context) {
+	t.Helper()
+	ctx := context.Background()
+	st, ct := msdk.NewInMemoryTransports()
+	go func() { _ = NewServer(eng).Run(ctx, st) }()
+	cs, err := msdk.NewClient(&msdk.Implementation{Name: "t", Version: "0"}, nil).Connect(ctx, ct)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cs.Close() })
+	return cs, ctx
+}
+
+func TestToolsListAndOutputSchemas(t *testing.T) {
+	cs, ctx := connect(t, testEngine(t))
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, tl := range tools.Tools {
+		names[tl.Name] = true
+		// outputSchema.type must be exactly "object" (value result types)
+		if tl.OutputSchema != nil {
+			raw, _ := json.Marshal(tl.OutputSchema)
+			var m map[string]any
+			json.Unmarshal(raw, &m)
+			if ty, ok := m["type"]; ok && ty != "object" {
+				t.Fatalf("tool %q outputSchema.type = %v, want object", tl.Name, ty)
+			}
+		}
+	}
+	if !names["list_services"] || !names["call"] {
+		t.Fatalf("missing tools: %v", names)
+	}
+}
+
+func TestCallInjectsAndRedactsOverMCP(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Write([]byte(`{"saw":"` + gotAuth + `"}`))
+	}))
+	defer srv.Close()
+
+	eng := testEngine(t)
+	u, _ := url.Parse(srv.URL)
+	eng.SetEnv("jira", "dev", []string{u.Hostname()}, policy.Open)
+	eng.SetSecret("jira", "dev", "TOK", "mcp-secret-999")
+
+	cs, ctx := connect(t, eng)
+	res, err := cs.CallTool(ctx, &msdk.CallToolParams{Name: "call", Arguments: map[string]any{
+		"code": "jira.myself", "service": "jira", "env": "dev", "method": "GET", "url": srv.URL,
+		"injections": []map[string]any{{"mode": "bearer", "secret": "TOK"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.IsError {
+		t.Fatalf("call errored: %v", res.Content)
+	}
+	if gotAuth != "Bearer mcp-secret-999" {
+		t.Fatalf("server saw wrong auth: %q", gotAuth)
+	}
+	raw, _ := json.Marshal(res)
+	if strings.Contains(string(raw), "mcp-secret-999") {
+		t.Fatalf("SECRET LEAKED over MCP: %s", raw)
+	}
+	if !strings.Contains(string(raw), redact.Mask) {
+		t.Fatalf("echoed secret should be masked: %s", raw)
+	}
+}
+
+func TestListServicesShowsSecretNamesNotValues(t *testing.T) {
+	eng := testEngine(t)
+	eng.SetEnv("jira", "dev", []string{"api.x"}, policy.Guarded)
+	eng.SetSecret("jira", "dev", "TOK", "the-value")
+
+	cs, ctx := connect(t, eng)
+	res, err := cs.CallTool(ctx, &msdk.CallToolParams{Name: "list_services", Arguments: map[string]any{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(res)
+	if !strings.Contains(string(raw), "TOK") {
+		t.Fatalf("secret name should be listed: %s", raw)
+	}
+	if strings.Contains(string(raw), "the-value") {
+		t.Fatalf("secret VALUE leaked in list_services: %s", raw)
+	}
+}
+
+func TestErrorResultHasNoNullStructuredContent(t *testing.T) {
+	cs, ctx := connect(t, testEngine(t))
+	// missing code → engine returns an error → SDK builds an isError result with NO
+	// structuredContent key.
+	res, err := cs.CallTool(ctx, &msdk.CallToolParams{Name: "call", Arguments: map[string]any{
+		"service": "x", "env": "dev", "url": "https://a/",
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res.IsError {
+		t.Fatal("expected isError for missing code")
+	}
+	raw, _ := json.Marshal(res)
+	if strings.Contains(string(raw), `"structuredContent":null`) {
+		t.Fatalf("leaked structuredContent:null: %s", raw)
+	}
+}

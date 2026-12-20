@@ -1,0 +1,86 @@
+package store
+
+import (
+	"testing"
+	"time"
+
+	"github.com/elitesoft/teapot/internal/policy"
+)
+
+func TestServicesAndEnvs(t *testing.T) {
+	m := NewMemory()
+	if _, err := m.UpsertService("jira"); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range DefaultEnvs() {
+		if err := m.UpsertEnv("jira", e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e, ok := m.GetEnv("jira", "prod")
+	if !ok || e.Access != policy.Ask {
+		t.Fatalf("prod env = %+v ok=%v", e, ok)
+	}
+	// update prod with a host allowlist
+	m.UpsertEnv("jira", Env{Name: "prod", Hosts: []string{"elitesoft.atlassian.net"}, Access: policy.Guarded})
+	e, _ = m.GetEnv("jira", "prod")
+	if len(e.Hosts) != 1 || e.Access != policy.Guarded {
+		t.Fatalf("env not updated: %+v", e)
+	}
+	// seeded local must still be there (upsert of prod doesn't wipe siblings)
+	if _, ok := m.GetEnv("jira", "local"); !ok {
+		t.Fatal("sibling env lost")
+	}
+}
+
+func TestGetServiceIsACopy(t *testing.T) {
+	m := NewMemory()
+	m.UpsertEnv("s", Env{Name: "dev", Hosts: []string{"a"}, Access: policy.Open})
+	got, _ := m.GetService("s")
+	got.Envs["dev"] = Env{Name: "dev", Hosts: []string{"evil"}} // mutate the copy
+	again, _ := m.GetEnv("s", "dev")
+	if len(again.Hosts) != 1 || again.Hosts[0] != "a" {
+		t.Fatal("GetService returned a live reference — internal state was mutated")
+	}
+}
+
+func TestActivityAppendAndRecall(t *testing.T) {
+	m := NewMemory()
+	id, _ := m.AppendActivity(Activity{Code: "jira.myself", Service: "jira", Env: "prod", Method: "GET", Status: 200, Success: true, At: time.Unix(1, 0)})
+	got, ok := m.GetActivity(id)
+	if !ok || got.Code != "jira.myself" {
+		t.Fatalf("recall by id failed: %+v", got)
+	}
+	m.AppendActivity(Activity{Code: "jira.issues", Service: "jira", Env: "dev", Method: "POST", Status: 201, Success: true, At: time.Unix(2, 0)})
+	// newest-first, filtered by service
+	list := m.ListActivity(ActivityFilter{Service: "jira"})
+	if len(list) != 2 || list[0].Code != "jira.issues" {
+		t.Fatalf("list order/filter wrong: %+v", list)
+	}
+	if got := m.ListActivity(ActivityFilter{Env: "prod"}); len(got) != 1 {
+		t.Fatalf("env filter: %d", len(got))
+	}
+}
+
+func TestLatestSuccessIsCanonical(t *testing.T) {
+	m := NewMemory()
+	m.AppendActivity(Activity{Code: "c", Method: "GET", URL: "v1", Status: 200, Success: true, At: time.Unix(1, 0)})
+	m.AppendActivity(Activity{Code: "c", Method: "GET", URL: "v2", Status: 500, Success: false, At: time.Unix(2, 0)}) // a later failure
+	m.AppendActivity(Activity{Code: "c", Method: "GET", URL: "v3", Status: 200, Success: true, At: time.Unix(3, 0)})  // newest success
+
+	a, ok := m.LatestSuccess("c")
+	if !ok || a.URL != "v3" {
+		t.Fatalf("latest success should be v3, got %+v ok=%v", a, ok)
+	}
+	if _, ok := m.LatestSuccess("missing"); ok {
+		t.Fatal("unknown code should report no success")
+	}
+}
+
+func TestLatestSuccessIgnoresFailuresOnly(t *testing.T) {
+	m := NewMemory()
+	m.AppendActivity(Activity{Code: "x", Status: 500, Success: false, At: time.Unix(1, 0)})
+	if _, ok := m.LatestSuccess("x"); ok {
+		t.Fatal("a code with only failures has no canonical definition")
+	}
+}

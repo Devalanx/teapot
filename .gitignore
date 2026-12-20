@@ -1,0 +1,27 @@
+# build output / binaries
+/build/
+/dist/
+/teapot
+
+# local data / secrets — NEVER commit
+*.token
+vault.bin
+store.json
+daemon.env
+*.pem
+
+# Go
+*.test
+*.out
+
+# OS / editor
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# local agent tooling
+.claude/
+
+# Electron desktop shell deps
+desktop/node_modules/
