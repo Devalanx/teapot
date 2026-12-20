@@ -1,0 +1,183 @@
+package web
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/elitesoft/teapot/internal/engine"
+	"github.com/elitesoft/teapot/internal/httpexec"
+	"github.com/elitesoft/teapot/internal/redact"
+	"github.com/elitesoft/teapot/internal/store"
+	"github.com/elitesoft/teapot/internal/vault"
+)
+
+func testServer(t *testing.T) (*Server, *httptest.Server, *engine.Engine) {
+	t.Helper()
+	red := redact.New()
+	v, _ := vault.Open(&vault.MemPersister{}, "pw", red)
+	eng := engine.New(engine.Config{Store: store.NewMemory(), Vault: v, Redactor: red, Executor: httpexec.New()})
+	s := New(eng)
+	ts := httptest.NewServer(s.mux)
+	t.Cleanup(ts.Close)
+	return s, ts, eng
+}
+
+func do(t *testing.T, ts *httptest.Server, token, method, path string, body any) *http.Response {
+	t.Helper()
+	var r *bytes.Reader
+	if body != nil {
+		b, _ := json.Marshal(body)
+		r = bytes.NewReader(b)
+	} else {
+		r = bytes.NewReader(nil)
+	}
+	req, _ := http.NewRequest(method, ts.URL+path, r)
+	if token != "" {
+		req.Header.Set("X-Teapot-Token", token)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestTokenGate(t *testing.T) {
+	s, ts, _ := testServer(t)
+	if r := do(t, ts, "", "GET", "/api/state", nil); r.StatusCode != 401 {
+		t.Fatalf("no token should be 401, got %d", r.StatusCode)
+	}
+	if r := do(t, ts, "wrong", "GET", "/api/state", nil); r.StatusCode != 401 {
+		t.Fatalf("bad token should be 401, got %d", r.StatusCode)
+	}
+	if r := do(t, ts, s.token, "GET", "/api/state", nil); r.StatusCode != 200 {
+		t.Fatalf("good token should be 200, got %d", r.StatusCode)
+	}
+}
+
+func TestSetSecretAndState(t *testing.T) {
+	s, ts, eng := testServer(t)
+	eng.SetEnv("jira", "prod", []string{"api.x"}, 0) // open
+	r := do(t, ts, s.token, "POST", "/api/secret", map[string]string{"service": "jira", "env": "prod", "name": "TOK", "value": "sekret"})
+	if r.StatusCode != 200 {
+		t.Fatalf("set secret: %d", r.StatusCode)
+	}
+	if names := eng.SecretNames("jira", "prod"); len(names) != 1 || names[0] != "TOK" {
+		t.Fatalf("secret not stored via API: %v", names)
+	}
+	// state reflects it, without the value
+	r = do(t, ts, s.token, "GET", "/api/state", nil)
+	var st stateDTO
+	json.NewDecoder(r.Body).Decode(&st)
+	raw, _ := json.Marshal(st)
+	if !strings.Contains(string(raw), "TOK") {
+		t.Fatal("secret name missing from state")
+	}
+	if strings.Contains(string(raw), "sekret") {
+		t.Fatalf("secret VALUE leaked in state: %s", raw)
+	}
+}
+
+func TestNeedsSurfacedAndClearedOnSet(t *testing.T) {
+	s, ts, eng := testServer(t)
+	eng.EnsureService("jira")
+	// a call with no allowed host records a host need
+	eng.Call(context.Background(), engine.CallRequest{Code: "jira.x", Service: "jira", Env: "prod", Method: "GET", URL: "https://api.acme.com/"})
+
+	r := do(t, ts, s.token, "GET", "/api/state", nil)
+	var st stateDTO
+	json.NewDecoder(r.Body).Decode(&st)
+	if len(st.Needs) != 1 || st.Needs[0].Kind != "host" {
+		t.Fatalf("host need not surfaced: %+v", st.Needs)
+	}
+	// allowing the host clears needs
+	do(t, ts, s.token, "POST", "/api/allow", map[string]string{"service": "jira", "env": "prod", "host": "api.acme.com"})
+	if len(eng.Needs()) != 0 {
+		t.Fatal("needs not cleared after allow")
+	}
+}
+
+func TestIndexServedNoToken(t *testing.T) {
+	_, ts, _ := testServer(t)
+	r, err := http.Get(ts.URL + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.StatusCode != 200 {
+		t.Fatalf("index should serve: %d", r.StatusCode)
+	}
+}
+
+func TestApproveAndExportRoutes(t *testing.T) {
+	back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("ok")) }))
+	defer back.Close()
+	s, ts, eng := testServer(t)
+	host := strings.TrimPrefix(back.URL, "http://")
+	if i := strings.IndexByte(host, ':'); i >= 0 {
+		host = host[:i]
+	}
+	// a prod ask-env call → pending; it shows up in state
+	eng.SetEnv("x", "prod", []string{host}, 2) // policy.Ask
+	cr, _ := eng.Call(context.Background(), engine.CallRequest{Code: "x.w", Service: "x", Env: "prod", Method: "POST", URL: back.URL})
+	if cr.Decision != "ask" {
+		t.Fatalf("want ask, got %+v", cr)
+	}
+	r := do(t, ts, s.token, "GET", "/api/state", nil)
+	var st stateDTO
+	json.NewDecoder(r.Body).Decode(&st)
+	if len(st.Pendings) != 1 {
+		t.Fatalf("pending not surfaced: %+v", st.Pendings)
+	}
+	// approve → retry runs
+	if r := do(t, ts, s.token, "POST", "/api/approve", map[string]int64{"id": st.Pendings[0].ID}); r.StatusCode != 200 {
+		t.Fatalf("approve: %d", r.StatusCode)
+	}
+	r2, _ := eng.Call(context.Background(), engine.CallRequest{Code: "x.w", Service: "x", Env: "prod", Method: "POST", URL: back.URL})
+	if r2.Decision != "allow" {
+		t.Fatalf("after approve, call should run: %+v", r2)
+	}
+	// export postman (now has a success for x.w)
+	r = do(t, ts, s.token, "GET", "/api/export/postman", nil)
+	if r.StatusCode != 200 {
+		t.Fatalf("postman export: %d", r.StatusCode)
+	}
+	body, _ := readAll(r)
+	if !strings.Contains(body, "x.w") || strings.Contains(body, "ok") == false && !strings.Contains(body, "schema") {
+		t.Fatalf("postman export missing content: %s", body[:min(200, len(body))])
+	}
+}
+
+func readAll(r *http.Response) (string, error) {
+	defer r.Body.Close()
+	b := make([]byte, 0, 1024)
+	buf := make([]byte, 512)
+	for {
+		n, err := r.Body.Read(buf)
+		b = append(b, buf[:n]...)
+		if err != nil {
+			return string(b), nil
+		}
+	}
+}
+func min(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+func TestFocusFragment(t *testing.T) {
+	got := FocusFragment(engine.Need{Kind: "secret", Service: "jira", Env: "prod", Secret: "API TOKEN"})
+	if got != "&focus=secret|jira|prod|API+TOKEN" {
+		t.Fatalf("focus fragment = %q", got)
+	}
+	h := FocusFragment(engine.Need{Kind: "host", Service: "s", Env: "dev", Host: "api.x"})
+	if h != "&focus=host|s|dev|api.x" {
+		t.Fatalf("host fragment = %q", h)
+	}
+}

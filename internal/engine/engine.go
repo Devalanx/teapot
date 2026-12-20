@@ -1,0 +1,777 @@
+// Package engine is the orchestration core. It exposes the human admin operations
+// (ensure a service, set an env's allowlist/access, store a secret) and the single
+// agent operation, Call, which injects a secret into an agent-supplied request,
+// enforces the domain allowlist and access policy, sends it, redacts the response,
+// and logs the activity keyed by the stable code.
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/elitesoft/teapot/internal/guard"
+	"github.com/elitesoft/teapot/internal/httpexec"
+	"github.com/elitesoft/teapot/internal/policy"
+	"github.com/elitesoft/teapot/internal/redact"
+	"github.com/elitesoft/teapot/internal/sshexec"
+	"github.com/elitesoft/teapot/internal/store"
+	"github.com/elitesoft/teapot/internal/vault"
+)
+
+// Config wires the engine's collaborators. Store, Vault and Redactor are required.
+type Config struct {
+	Store      store.Store
+	Vault      *vault.Vault
+	Redactor   *redact.Redactor
+	Executor   *httpexec.Executor
+	Now        func() time.Time
+	MaxPreview int // response-body cap in the result/log (bytes); default 8192
+	// OnNeed is called when a call is blocked because the human must set something up
+	// (a missing secret or an un-allowed host). A front end uses it to open the UI.
+	OnNeed func(Need)
+	// Wait is how long a call blocks for the human to approve it or enter a missing
+	// secret before returning ask/deny. 0 = don't wait (tests, CLI).
+	Wait time.Duration
+}
+
+// Need is a human setup action a blocked call is waiting on. Kind is "secret" (the
+// human must add Secret for Service/Env) or "host" (must allow Host for Service/Env).
+type Need struct {
+	Kind    string `json:"kind"`
+	Service string `json:"service"`
+	Env     string `json:"env"`
+	Secret  string `json:"secret,omitempty"`
+	Host    string `json:"host,omitempty"`
+	Code    string `json:"code,omitempty"`
+}
+
+// Engine ties the collaborators together.
+type Engine struct {
+	store      store.Store
+	vault      *vault.Vault
+	red        *redact.Redactor
+	exec       *httpexec.Executor
+	now        func() time.Time
+	maxPreview int
+	onNeed     func(Need)
+	wait       time.Duration
+	keyDir     string // where LocalKeys looks; "" = ~/.ssh
+
+	resMu   sync.Mutex
+	results map[string]result // paged outputs, see results.go
+
+	needMu sync.Mutex
+	needs  []Need
+
+	pendMu     sync.Mutex
+	pendings   []Pending
+	pendNextID int64
+	approved   map[string]grant // in-memory approvals, keyed service\x00env\x00code
+
+	// authMu single-flights token minting: concurrent target calls that need a token
+	// trigger ONE auth call, not N. authExp holds each cached token's expiry.
+	// ponytail: one global lock covers all services; split per-service if auth-flow
+	// throughput ever matters.
+	authMu  sync.Mutex
+	authExp map[string]time.Time // key service\x00env
+}
+
+// authTokenName is the reserved vault secret holding a service's auto-minted token.
+// It is stored write-only like any secret (so the redactor masks it everywhere) and
+// injected as a bearer on calls for a service that has an AuthFlow.
+const authTokenName = "__token"
+
+const (
+	defaultTokenField   = "access_token"
+	defaultExpiresField = "expires_in"
+	defaultTokenTTL     = 55 * time.Minute // when the response carries no expires_in
+	tokenSkew           = 60 * time.Second // refresh this long before actual expiry
+)
+
+// New builds an Engine, filling defaults.
+func New(cfg Config) *Engine {
+	if cfg.Executor == nil {
+		cfg.Executor = httpexec.New()
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.MaxPreview <= 0 {
+		cfg.MaxPreview = 8192
+	}
+	return &Engine{
+		store: cfg.Store, vault: cfg.Vault, red: cfg.Redactor,
+		exec: cfg.Executor, now: cfg.Now, maxPreview: cfg.MaxPreview,
+		onNeed: cfg.OnNeed, wait: cfg.Wait, approved: map[string]grant{},
+		authExp: map[string]time.Time{}, results: map[string]result{},
+	}
+}
+
+// DismissNeed removes one pending need (its waiting call then times out / the
+// agent gets a setup/deny answer). Matching ignores Code.
+func (e *Engine) DismissNeed(n Need) {
+	e.needMu.Lock()
+	defer e.needMu.Unlock()
+	out := e.needs[:0]
+	for _, x := range e.needs {
+		if !(x.Kind == n.Kind && x.Service == n.Service && x.Env == n.Env && x.Host == n.Host && x.Secret == n.Secret) {
+			out = append(out, x)
+		}
+	}
+	e.needs = out
+}
+
+// recordNeed stores a pending setup need (deduped) and notifies the front end.
+func (e *Engine) recordNeed(n Need) {
+	e.needMu.Lock()
+	dup := false
+	for _, x := range e.needs {
+		if x == n {
+			dup = true
+			break
+		}
+	}
+	if !dup {
+		e.needs = append(e.needs, n)
+	}
+	e.needMu.Unlock()
+	if e.onNeed != nil {
+		e.onNeed(n)
+	}
+}
+
+// Needs returns the pending setup needs (for the UI).
+func (e *Engine) Needs() []Need {
+	e.needMu.Lock()
+	defer e.needMu.Unlock()
+	return append([]Need(nil), e.needs...)
+}
+
+// ClearNeeds drops all pending needs (e.g. after the human finishes setup).
+func (e *Engine) ClearNeeds() {
+	e.needMu.Lock()
+	e.needs = nil
+	e.needMu.Unlock()
+}
+
+// ---- human admin surface (ungated) ----
+
+// EnsureService creates a service with the recommended local/dev/stg/prod
+// environments if it does not already exist, and returns it.
+func (e *Engine) EnsureService(name string) (*store.Service, error) {
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("service name required")
+	}
+	if s, ok := e.store.GetService(name); ok {
+		return s, nil
+	}
+	if _, err := e.store.UpsertService(name); err != nil {
+		return nil, err
+	}
+	for _, g := range e.store.GlobalEnvs() { // a new API gets every global environment, at its API default
+		if err := e.store.UpsertEnv(name, store.Env{Name: g.Name, Hosts: []string{}, Access: g.AccessFor(KindAPI)}); err != nil {
+			return nil, err
+		}
+	}
+	s, _ := e.store.GetService(name)
+	return s, nil
+}
+
+// SetEnv upserts an environment's allowlist and access level.
+func (e *Engine) SetEnv(service, env string, hosts []string, access policy.Access) error {
+	if _, err := e.EnsureService(service); err != nil {
+		return err
+	}
+	cur, _ := e.store.GetEnv(service, env) // keep SSH endpoint / disabled flag
+	cur.Name, cur.Hosts, cur.Access = env, hosts, access
+	return e.store.UpsertEnv(service, cur)
+}
+
+// AllowHost appends a host to an env's allowlist (idempotent), keeping existing
+// hosts and access. Used by the UI's "allow this host" action.
+func (e *Engine) AllowHost(service, env, host string) error {
+	if _, err := e.EnsureService(service); err != nil {
+		return err
+	}
+	cur, _ := e.store.GetEnv(service, env)
+	cur.Name = env
+	for _, h := range cur.Hosts {
+		if h == host {
+			return nil
+		}
+	}
+	cur.Hosts = append(cur.Hosts, host)
+	return e.store.UpsertEnv(service, cur)
+}
+
+// RemoveHost drops a host from an env's allowlist (no error if absent).
+func (e *Engine) RemoveHost(service, env, host string) error {
+	cur, ok := e.store.GetEnv(service, env)
+	if !ok {
+		return nil
+	}
+	out := cur.Hosts[:0:0]
+	for _, h := range cur.Hosts {
+		if h != host {
+			out = append(out, h)
+		}
+	}
+	cur.Name, cur.Hosts = env, out
+	return e.store.UpsertEnv(service, cur)
+}
+
+// DeleteSecret removes a secret entirely — its value in every environment and its
+// disabled flags. (The service auth may still reference the name; a call then blocks
+// as a missing secret until the human re-adds it.)
+func (e *Engine) DeleteSecret(service, name string) error {
+	svc, ok := e.store.GetService(service)
+	if !ok {
+		return nil
+	}
+	for env := range svc.Envs {
+		_ = e.store.SetSecretDisabled(service, env, name, false)
+		_ = e.vault.Delete(service, env, name)
+	}
+	return nil
+}
+
+// DeleteService removes a service entirely: its config, default auth, and every
+// secret value in every environment. The activity log is kept as history.
+func (e *Engine) DeleteService(name string) error {
+	if svc, ok := e.store.GetService(name); ok {
+		for env := range svc.Envs {
+			for _, n := range e.vault.Names(name, env) {
+				_ = e.vault.Delete(name, env, n)
+			}
+		}
+	}
+	e.authMu.Lock()
+	for k := range e.authExp {
+		if strings.HasPrefix(k, name+"\x00") {
+			delete(e.authExp, k)
+		}
+	}
+	e.authMu.Unlock()
+	return e.store.DeleteService(name)
+}
+
+// DeleteActivity removes one logged call from history.
+func (e *Engine) DeleteActivity(id int64) error { return e.store.DeleteActivity(id) }
+
+// RunActivity re-executes a past call by id through the full gate (allowlist, policy,
+// injection, redaction) — the console's "run again". Returns the redacted result.
+func (e *Engine) RunActivity(ctx context.Context, id int64) (*CallResult, error) {
+	a, ok := e.store.GetActivity(id)
+	if !ok {
+		return nil, fmt.Errorf("no activity %d", id)
+	}
+	if a.Method == "SSH" {
+		return nil, errors.New("re-running an SSH command from history is not supported yet")
+	}
+	return e.Call(ctx, CallRequest{
+		Code: a.Code, Service: a.Service, Env: a.Env, Method: a.Method,
+		URL: a.URL, Headers: a.ReqHeaders, Body: a.ReqBody, Injections: a.Injections,
+	})
+}
+
+// SetAccess changes an env's access level, keeping its allowlist.
+func (e *Engine) SetAccess(service, env string, access policy.Access) error {
+	if _, err := e.EnsureService(service); err != nil {
+		return err
+	}
+	cur, _ := e.store.GetEnv(service, env)
+	cur.Name, cur.Access = env, access
+	return e.store.UpsertEnv(service, cur)
+}
+
+// SetEnvEnabled enables/disables an environment, keeping its allowlist and access.
+// A disabled env rejects all agent calls.
+func (e *Engine) SetEnvEnabled(service, env string, enabled bool) error {
+	if _, err := e.EnsureService(service); err != nil {
+		return err
+	}
+	cur, _ := e.store.GetEnv(service, env)
+	cur.Name, cur.Disabled = env, !enabled
+	return e.store.UpsertEnv(service, cur)
+}
+
+// SetSecretEnabled enables/disables a secret. A disabled secret is treated as unset
+// at injection time (the call is blocked as if it were missing).
+func (e *Engine) SetSecretEnabled(service, env, name string, enabled bool) error {
+	return e.store.SetSecretDisabled(service, env, name, !enabled)
+}
+
+// SecretDisabled reports whether a secret is disabled (for the console).
+func (e *Engine) SecretDisabled(service, env, name string) bool {
+	return e.store.IsSecretDisabled(service, env, name)
+}
+
+// RevealSecret returns a secret's value for the HUMAN console (loopback, token-
+// gated). The agent never gets this; the human is the trust root. ok=false if unset.
+func (e *Engine) RevealSecret(service, env, name string) (string, bool) {
+	if name == SSHKeyName || name == SSHKeyPassName {
+		return "", false // private keys are used, never shown
+	}
+	return e.vault.Get(service, env, name)
+}
+
+// UnsetSecret removes a secret's value for one service+env (and clears its disabled
+// flag). "If you can set it, you can unset it."
+func (e *Engine) UnsetSecret(service, env, name string) error {
+	_ = e.store.SetSecretDisabled(service, env, name, false)
+	return e.vault.Delete(service, env, name)
+}
+
+// RenameSecret renames a secret across all of a service's environments, carrying
+// its values and disabled flags, and updating the service auth if it referenced the
+// old name. Rejects an empty or colliding new name.
+func (e *Engine) RenameSecret(service, oldName, newName string) error {
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		return errors.New("new secret name is empty")
+	}
+	if newName == oldName {
+		return nil
+	}
+	svc, ok := e.store.GetService(service)
+	if !ok {
+		return fmt.Errorf("service %q not found", service)
+	}
+	for env := range svc.Envs {
+		if e.vault.Has(service, env, newName) {
+			return fmt.Errorf("a secret named %q already exists in %s/%s", newName, service, env)
+		}
+	}
+	for env := range svc.Envs {
+		if v, has := e.vault.Get(service, env, oldName); has {
+			if err := e.vault.Set(service, env, newName, v); err != nil {
+				return err
+			}
+			if e.store.IsSecretDisabled(service, env, oldName) {
+				_ = e.store.SetSecretDisabled(service, env, newName, true)
+				_ = e.store.SetSecretDisabled(service, env, oldName, false)
+			}
+			_ = e.vault.Delete(service, env, oldName)
+		}
+	}
+	if svc.Auth != nil && svc.Auth.Secret == oldName {
+		a := *svc.Auth
+		a.Secret = newName
+		_ = e.store.SetServiceAuth(service, &a)
+	}
+	return nil
+}
+
+// SetAuth configures a service's default credential shape (applied to every call
+// so the agent never passes injections). Mode ∈ {bearer, basic, header, query};
+// key is the basic username / header name / query key; secret is the secret NAME
+// (its value is set per env via SetSecret). A nil auth clears it.
+func (e *Engine) SetAuth(service, mode, key, secret string) error {
+	if _, err := e.EnsureService(service); err != nil {
+		return err
+	}
+	return e.store.SetServiceAuth(service, &store.Injection{Mode: mode, Key: key, Secret: secret})
+}
+
+// ClearAuth removes a service's default auth.
+func (e *Engine) ClearAuth(service string) error { return e.store.SetServiceAuth(service, nil) }
+
+// SetSecret stores a secret value for a service+env (write-only).
+func (e *Engine) SetSecret(service, env, name, value string) error {
+	if _, err := e.EnsureService(service); err != nil {
+		return err
+	}
+	if name == SSHKeyName && !sshexec.NeedsPassphrase([]byte(value)) {
+		if err := sshexec.ValidateKey([]byte(value), ""); err != nil {
+			return fmt.Errorf("SSH_KEY is not a valid private key (paste the whole PEM, newlines included): %w", err)
+		}
+	}
+	return e.vault.Set(service, env, name, value)
+}
+
+// SecretNames lists which secret names are set for a service+env (never values).
+func (e *Engine) SecretNames(service, env string) []string { return e.vault.Names(service, env) }
+
+// RevealForExport returns a secret's real value for a HUMAN-authorized export
+// (e.g. "copy curl with secrets"). This is the only read path for a value and must
+// never be wired to the agent surface. ok is false when unset.
+func (e *Engine) RevealForExport(service, env, name string) (string, bool) {
+	return e.vault.Get(service, env, name)
+}
+
+// Services / Activity passthroughs for the human surface.
+func (e *Engine) Services() []*store.Service                       { return e.store.ListServices() }
+func (e *Engine) Activity(f store.ActivityFilter) []store.Activity { return e.store.ListActivity(f) }
+func (e *Engine) GetActivity(id int64) (store.Activity, bool)      { return e.store.GetActivity(id) }
+func (e *Engine) LatestSuccess(code string) (store.Activity, bool) {
+	return e.store.LatestSuccess(code)
+}
+
+// Canonical returns the latest successful activity for each distinct code — the
+// derived catalog used for Postman export. One entry per code, newest-code-first.
+func (e *Engine) Canonical() []store.Activity {
+	seen := map[string]bool{}
+	var out []store.Activity
+	for _, a := range e.store.ListActivity(store.ActivityFilter{}) { // newest-first
+		if a.Code == "" || a.Method == "SSH" || seen[a.Code] { // SSH rows aren't HTTP requests
+			continue
+		}
+		seen[a.Code] = true
+		if latest, ok := e.store.LatestSuccess(a.Code); ok {
+			out = append(out, latest)
+		}
+	}
+	return out
+}
+
+// ---- agent surface (gated) ----
+
+// CallRequest is what the agent brings: a stable code, the target service/env, the
+// HTTP request, and zero or more secret injections (by name, never value).
+type CallRequest struct {
+	Code       string
+	Service    string
+	Env        string
+	Method     string
+	URL        string
+	Headers    map[string]string
+	Body       string
+	Injections []store.Injection
+	// IsAuth marks this request as the service's token-minting auth call: Teapot runs
+	// it, captures the token from the response (TokenField / ExpiresField, defaulting
+	// to access_token / expires_in), stores it write-only, remembers this request as
+	// the service's AuthFlow, and returns NO token to the agent. Later non-auth calls
+	// for the service then auto-apply the token.
+	IsAuth       bool
+	TokenField   string
+	ExpiresField string
+}
+
+// CallResult is the redacted outcome. Decision is allow/ask/deny; on allow the call
+// ran and Status/Body are set, otherwise Message explains why.
+type CallResult struct {
+	Decision   string            `json:"decision"`
+	Status     int               `json:"status,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Body       string            `json:"body,omitempty"`
+	Host       string            `json:"host,omitempty"`
+	ActivityID int64             `json:"activity_id,omitempty"`
+	PendingID  int64             `json:"pending_id,omitempty"`
+	Message    string            `json:"message,omitempty"`
+}
+
+// Call runs an agent request through the full gate. It never returns a secret
+// value; the body is redacted and capped.
+func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
+	if strings.TrimSpace(r.Code) == "" {
+		return nil, errors.New("code is required")
+	}
+	if strings.TrimSpace(r.URL) == "" {
+		return nil, errors.New("url is required")
+	}
+	if _, err := e.EnsureService(r.Service); err != nil {
+		return nil, err
+	}
+	svc, _ := e.store.GetService(r.Service)
+	env, ok := e.store.GetEnv(r.Service, r.Env)
+	if !ok {
+		return nil, fmt.Errorf("environment %q not found for service %q", r.Env, r.Service)
+	}
+	if env.Disabled {
+		return e.deny(r, fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)), nil
+	}
+
+	// Auto-auth: if the agent didn't pass injections, apply the service's configured
+	// default auth. This is what lets the agent call without ever handling a secret.
+	if len(r.Injections) == 0 && svc != nil && svc.Auth != nil {
+		r.Injections = []store.Injection{*svc.Auth}
+	}
+
+	// Exfil guard, scaled by access level: an "open" env trusts the agent to any host
+	// (handy for local/dev), while guarded/ask/locked envs enforce the allowlist — the
+	// stricter the level, the tighter the leash on where a secret may go.
+	// Exception: whenever a secret will be injected, the allowlist applies at every
+	// level — access decides approval, never where a secret may be sent.
+	host, _ := guard.HostAllowed(r.URL, nil) // parse the target host (for logging/needs)
+	usesSecret := len(r.Injections) > 0 || (!r.IsAuth && svc != nil && svc.Flow != nil)
+	if (env.Access != policy.Open && env.Access != policy.Full) || usesSecret {
+		if len(env.Hosts) == 0 {
+			e.recordNeed(Need{Kind: "host", Service: r.Service, Env: r.Env, Host: host, Code: r.Code})
+			return e.deny(r, fmt.Sprintf("no allowed host configured for %s/%s — allow %q in Teapot, then retry", r.Service, r.Env, host)), nil
+		}
+		if _, ok := guard.HostAllowed(r.URL, env.Hosts); !ok {
+			return e.deny(r, fmt.Sprintf("host %q is not allowed for %s/%s", host, r.Service, r.Env)), nil
+		}
+	}
+
+	// Policy gate. An "ask" call is held as a pending approval unless the human has
+	// already approved this exact call (code+env), which is consumed one-shot.
+	effect := policy.EffectForMethod(r.Method)
+	switch policy.Decide(env.Access, effect) {
+	case policy.Deny:
+		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the environment's access level forbids this call"}, false), nil
+	case policy.AskHuman:
+		if !e.consumeApproval(r.Service, r.Env, r.Code) {
+			pid := e.recordPending(r, host)
+			return e.logged(r, host, &CallResult{Decision: "ask", Host: host, PendingID: pid,
+				Message: "approval needed — approve it in Teapot, then retry"}, false), nil
+		}
+		// approved → fall through and run it
+	}
+
+	// Auth flow: a service configured as self-authenticating mints/refreshes its token
+	// internally (single-flight) and injects it as a bearer. The agent never calls the
+	// auth request and never sees the token. Done after the policy gate so a denied or
+	// held call doesn't trigger a login.
+	usedFlow := false
+	if !r.IsAuth && svc != nil && svc.Flow != nil {
+		if err := e.ensureToken(ctx, r.Service, r.Env, svc.Flow); err != nil {
+			// Generic message + a need so the UI opens for the human to fix credentials.
+			e.recordNeed(Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: authTokenName, Code: r.Code})
+			return e.logged(r, host, &CallResult{Decision: "deny", Host: host,
+				Message: fmt.Sprintf("auth failed for %s — check its credentials in Teapot, then retry", r.Service)}, false), nil
+		}
+		r.Injections = append(r.Injections, store.Injection{Mode: "bearer", Secret: authTokenName})
+		usedFlow = true
+	}
+
+	// Missing-secret check: record a need (so the UI can open) and return a clean
+	// deny with guidance, rather than erroring. The agent tells the human to add it.
+	var missing []string
+	for _, in := range r.Injections {
+		if !e.vault.Has(r.Service, r.Env, in.Secret) || e.store.IsSecretDisabled(r.Service, r.Env, in.Secret) {
+			missing = append(missing, in.Secret)
+			e.recordNeed(Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: in.Secret, Code: r.Code})
+		}
+	}
+	if len(missing) > 0 {
+		return e.logged(r, host, &CallResult{Decision: "deny", Host: host,
+			Message: fmt.Sprintf("secret(s) %v not set for %s/%s — add them in Teapot, then retry", missing, r.Service, r.Env)}, false), nil
+	}
+
+	// Build + inject + send. Factored into a closure so an auth-flow 401 can re-mint
+	// the token and retry once with the fresh value (inject re-reads the vault).
+	send := func() (*httpexec.Response, error) {
+		out := httpexec.Request{Method: r.Method, URL: r.URL, Body: r.Body, Headers: map[string]string{}}
+		for k, v := range r.Headers {
+			out.Headers[k] = v
+		}
+		if err := e.inject(&out, r.Service, r.Env, r.Injections); err != nil {
+			return nil, err
+		}
+		return e.exec.Do(ctx, out)
+	}
+
+	resp, err := send()
+	if err != nil {
+		return e.logged(r, host, &CallResult{Decision: "allow", Host: host, Message: "transport error: " + err.Error()}, false), nil
+	}
+
+	// A 401 on an auto-authenticated call means the cached token went stale. Drop it,
+	// re-mint, and retry once.
+	if usedFlow && resp.Status == 401 {
+		e.invalidateToken(r.Service, r.Env)
+		if err := e.ensureToken(ctx, r.Service, r.Env, svc.Flow); err == nil {
+			if resp2, err2 := send(); err2 == nil {
+				resp = resp2
+			}
+		}
+	}
+
+	success := resp.Status >= 200 && resp.Status < 300
+
+	// An is_auth call captures its token into the vault and returns NOTHING sensitive.
+	if r.IsAuth {
+		return e.captureAuthToken(r, host, resp, success), nil
+	}
+
+	body := e.red.Mask(string(resp.Body))
+	if len(body) > e.maxPreview {
+		body = body[:e.maxPreview]
+	}
+	res := &CallResult{
+		Decision: "allow", Status: resp.Status, Host: host,
+		Headers: e.maskHeaders(resp.Headers), Body: body,
+	}
+	return e.logged(r, host, res, success), nil
+}
+
+// ensureToken makes sure a live token is cached for service/env, minting one by
+// replaying the auth request (the latest successful activity for the flow's Code)
+// when the cache is empty or expired. Single-flight via authMu. The minted token is
+// stored write-only (so the redactor masks it) and never surfaced to the agent.
+func (e *Engine) ensureToken(ctx context.Context, service, env string, flow *store.AuthFlow) error {
+	key := service + "\x00" + env
+	e.authMu.Lock()
+	defer e.authMu.Unlock()
+	if exp, ok := e.authExp[key]; ok && e.now().Before(exp) && e.vault.Has(service, env, authTokenName) {
+		return nil // still fresh
+	}
+	act, ok := e.store.LatestSuccess(flow.Code)
+	if !ok {
+		return fmt.Errorf("no successful auth call recorded for code %q", flow.Code)
+	}
+	out := httpexec.Request{Method: act.Method, URL: act.URL, Body: act.ReqBody, Headers: map[string]string{}}
+	for k, v := range act.ReqHeaders {
+		out.Headers[k] = v
+	}
+	if err := e.inject(&out, service, env, act.Injections); err != nil {
+		return err
+	}
+	resp, err := e.exec.Do(ctx, out)
+	if err != nil {
+		return err
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return fmt.Errorf("auth call returned status %d", resp.Status)
+	}
+	tok, exp := harvestToken(resp.Body, flow.TokenField, flow.ExpiresField, e.now())
+	if tok == "" {
+		return fmt.Errorf("no %q field in auth response", fieldOr(flow.TokenField, defaultTokenField))
+	}
+	if err := e.vault.Set(service, env, authTokenName, tok); err != nil {
+		return err
+	}
+	e.authExp[key] = exp
+	return nil
+}
+
+func (e *Engine) invalidateToken(service, env string) {
+	e.authMu.Lock()
+	delete(e.authExp, service+"\x00"+env)
+	e.authMu.Unlock()
+	_ = e.vault.Delete(service, env, authTokenName)
+}
+
+// captureAuthToken stores an is_auth call's token, remembers the request as the
+// service's AuthFlow, and returns a masked result (status only, no token).
+func (e *Engine) captureAuthToken(r CallRequest, host string, resp *httpexec.Response, success bool) *CallResult {
+	if !success {
+		return e.logged(r, host, &CallResult{Decision: "allow", Status: resp.Status, Host: host,
+			Message: "auth call did not succeed — token not captured"}, false)
+	}
+	tok, exp := harvestToken(resp.Body, r.TokenField, r.ExpiresField, e.now())
+	if tok == "" {
+		return e.logged(r, host, &CallResult{Decision: "allow", Status: resp.Status, Host: host,
+			Message: fmt.Sprintf("no %q field in auth response — token not captured", fieldOr(r.TokenField, defaultTokenField))}, false)
+	}
+	_ = e.vault.Set(r.Service, r.Env, authTokenName, tok)
+	e.authMu.Lock()
+	e.authExp[r.Service+"\x00"+r.Env] = exp
+	e.authMu.Unlock()
+	_ = e.store.SetServiceAuthFlow(r.Service, &store.AuthFlow{Code: r.Code, TokenField: r.TokenField, ExpiresField: r.ExpiresField})
+	return e.logged(r, host, &CallResult{Decision: "allow", Status: resp.Status, Host: host,
+		Message: "token captured and stored — Teapot applies it automatically; it is not returned to the agent"}, true)
+}
+
+// harvestToken pulls the token + expiry from a JSON auth response. Missing/zero
+// expires_in falls back to a default TTL; a positive one is honored minus skew.
+func harvestToken(body []byte, tokenField, expiresField string, now time.Time) (string, time.Time) {
+	var m map[string]any
+	if err := json.Unmarshal(body, &m); err != nil {
+		return "", time.Time{}
+	}
+	tok, _ := m[fieldOr(tokenField, defaultTokenField)].(string)
+	exp := now.Add(defaultTokenTTL)
+	if v, ok := m[fieldOr(expiresField, defaultExpiresField)].(float64); ok && v > 0 {
+		exp = now.Add(time.Duration(v)*time.Second - tokenSkew)
+	}
+	return tok, exp
+}
+
+func fieldOr(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
+}
+
+// inject resolves each secret by name for this service+env and places it.
+func (e *Engine) inject(out *httpexec.Request, service, env string, injs []store.Injection) error {
+	for _, in := range injs {
+		val, ok := e.vault.Get(service, env, in.Secret)
+		if !ok {
+			return fmt.Errorf("secret %q is not set for %s/%s", in.Secret, service, env)
+		}
+		switch strings.ToLower(in.Mode) {
+		case "bearer":
+			out.Headers["Authorization"] = "Bearer " + val
+		case "basic":
+			// The injected credential is base64(user:pass), which the redactor doesn't
+			// know from the raw secret alone — register it so an echoed Authorization
+			// header is masked on the way back.
+			blob := base64.StdEncoding.EncodeToString([]byte(in.Key + ":" + val))
+			e.red.Add(blob)
+			out.Headers["Authorization"] = "Basic " + blob
+		case "header":
+			if in.Key == "" {
+				return errors.New("header injection needs a key")
+			}
+			out.Headers[in.Key] = val
+		case "query":
+			if in.Key == "" {
+				return errors.New("query injection needs a key")
+			}
+			u, err := url.Parse(out.URL)
+			if err != nil {
+				return err
+			}
+			q := u.Query()
+			q.Set(in.Key, val)
+			u.RawQuery = q.Encode()
+			out.URL = u.String()
+		case "form":
+			// Append an x-www-form-urlencoded field from the vault — for OAuth2
+			// password/client-credentials grants and form logins, whose secrets live
+			// in the body. Safe because the vault already registered val with the
+			// redactor, so any echo is masked; the raw value never reaches the agent.
+			if in.Key == "" {
+				return errors.New("form injection needs a key")
+			}
+			if out.Body != "" {
+				out.Body += "&"
+			}
+			out.Body += in.Key + "=" + url.QueryEscape(val)
+			if out.Headers["Content-Type"] == "" {
+				out.Headers["Content-Type"] = "application/x-www-form-urlencoded"
+			}
+		default:
+			return fmt.Errorf("unknown injection mode %q", in.Mode)
+		}
+	}
+	return nil
+}
+
+func (e *Engine) maskHeaders(h map[string]string) map[string]string {
+	out := make(map[string]string, len(h))
+	for k, v := range h {
+		out[k] = e.red.Mask(v)
+	}
+	return out
+}
+
+func (e *Engine) deny(r CallRequest, msg string) *CallResult {
+	host, _ := guard.HostAllowed(r.URL, nil)
+	return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: msg}, false)
+}
+
+// logged appends an activity row for the call and returns res with ActivityID set.
+// Request headers are stored as given (no secret values live there — injections are
+// recorded symbolically); the response body is already redacted.
+func (e *Engine) logged(r CallRequest, host string, res *CallResult, success bool) *CallResult {
+	id, _ := e.store.AppendActivity(store.Activity{
+		Code: r.Code, Service: r.Service, Env: r.Env,
+		Method: r.Method, URL: r.URL, ReqHeaders: r.Headers, ReqBody: e.red.Mask(r.Body),
+		Injections: r.Injections, Decision: res.Decision, Status: res.Status, Success: success,
+		RespBody: res.Body, At: e.now(),
+	})
+	res.ActivityID = id
+	return res
+}

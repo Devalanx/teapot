@@ -1,0 +1,659 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teapot</title>
+<style>
+  :root{
+    --bg:#fbfbfa; --surface:#ffffff; --surface-2:#f5f5f3; --line:#ecebe8; --line-2:#dcdbd7;
+    --ink:#191917; --ink-2:#56564f; --mut:#8c8c84;
+    --accent:#5b5bd6; --accent-bg:#eeeefe; --accent-ink:#4040c0;
+    --ok:#15803d; --ok-bg:#eaf6ec; --warn:#92610a; --warn-bg:#faf0da; --danger:#b42318; --danger-bg:#fdecea;
+    --radius:10px; --radius-sm:7px; --shadow:0 1px 2px rgba(20,20,16,.04),0 1px 2px rgba(20,20,16,.05);
+  }
+  html[data-theme="dark"]{
+    --bg:#0f1115; --surface:#191c22; --surface-2:#20242b; --line:#2a2f37; --line-2:#363c45;
+    --ink:#e9ebee; --ink-2:#aab1bb; --mut:#7f8792;
+    --accent:#8b8bf2; --accent-bg:#24244a; --accent-ink:#b9b9fa;
+    --ok:#4cc08c; --ok-bg:#15271e; --warn:#e2ac5e; --warn-bg:#2a2110; --danger:#f0a19d; --danger-bg:#2c1716;
+    --shadow:0 1px 2px rgba(0,0,0,.3);
+  }
+  *{ box-sizing:border-box; }
+  body{ margin:0; font-family:system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink); background:var(--bg); font-size:14px; line-height:1.5; }
+  .mut{ color:var(--mut); } .ink2{ color:var(--ink-2); } .mono{ font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12.5px; }
+  header{ display:flex; align-items:center; gap:10px; padding:11px 18px; background:var(--surface); border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  .logo{ width:22px;height:22px;border-radius:6px;background:var(--accent);display:inline-flex;align-items:center;justify-content:center;color:#fff;font-weight:600;font-size:13px; }
+  header b{ font-size:15px; font-weight:600; }
+  .chip{ font-size:12px; padding:2px 9px; border-radius:20px; background:var(--ok-bg); color:var(--ok); }
+  .iconbtn{ margin-left:auto; border:1px solid var(--line-2); background:var(--surface); color:var(--ink-2); width:32px;height:32px;border-radius:8px;cursor:pointer; display:inline-flex; align-items:center; justify-content:center; }
+  .iconbtn:hover{ background:var(--surface-2); color:var(--ink); }
+  .sw{ width:16px;height:16px;cursor:pointer; accent-color:var(--accent); vertical-align:middle; }
+  .cellin{ width:100%; font:inherit; font-size:12.5px; padding:7px 8px; border:1px solid transparent; border-radius:var(--radius-sm); background:transparent; color:var(--ink); }
+  .cellin:hover{ border-color:var(--line-2); } .cellin:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-bg); background:var(--surface); }
+  .cellin::placeholder{ color:var(--mut); }
+  .scell{ display:flex; align-items:center; gap:1px; }
+  .eye{ border:0; background:none; color:var(--mut); cursor:pointer; padding:3px; display:inline-flex; border-radius:6px; }
+  .eye:hover{ color:var(--accent); background:var(--surface-2); }
+  tr.off{ opacity:.45; }
+  .tall{ max-height:440px; overflow:auto; }
+  .hostchip{ display:inline-flex; align-items:center; gap:3px; background:var(--surface-2); border:1px solid var(--line); padding:2px 3px 2px 9px; border-radius:7px; margin:2px 5px 2px 0; }
+  .hx{ border:0; background:none; color:var(--mut); cursor:pointer; padding:1px; display:inline-flex; border-radius:5px; }
+  .hx:hover{ color:var(--danger); background:var(--surface); }
+  .wrap{ display:flex; max-width:1040px; margin:0 auto; gap:0; }
+  .rail{ width:220px; padding:16px 10px; flex:0 0 auto; }
+  .rail .lbl{ font-size:11px; letter-spacing:.03em; text-transform:uppercase; color:var(--mut); padding:0 10px 8px; }
+  .svc{ display:flex; align-items:center; gap:9px; padding:8px 11px; border-radius:var(--radius-sm); cursor:pointer; color:var(--ink-2); margin-bottom:2px; }
+  .svc:hover{ background:var(--surface-2); } .svc.on{ background:var(--accent-bg); color:var(--accent-ink); font-weight:500; }
+  .dot{ width:7px;height:7px;border-radius:50%;background:var(--mut); } .svc.on .dot{ background:var(--accent); }
+  .railtop{ display:flex; gap:6px; margin-bottom:10px; } .railtop input{ flex:1; min-width:0; font-size:12.5px; padding:6px 9px; }
+  .newbtn{ padding:6px 11px !important; white-space:nowrap; }
+  .menu{ background:var(--surface); border:1px solid var(--line-2); border-radius:var(--radius-sm); box-shadow:var(--shadow); padding:4px; margin:-4px 0 10px; }
+  .menu .mi{ padding:8px 10px; border-radius:6px; cursor:pointer; display:flex; flex-direction:column; gap:1px; } .menu .mi:hover{ background:var(--surface-2); }
+  .menu .mi .mut{ font-size:11.5px; }
+  .usechip{ white-space:nowrap; display:inline-block; font-size:11.5px; padding:2px 9px; border-radius:20px; background:var(--accent-bg); color:var(--accent-ink); border:0; cursor:default; font-family:inherit; }
+  button.usechip{ cursor:pointer; } button.usechip:hover{ filter:brightness(1.1); text-decoration:underline; }
+  button.eye:disabled{ opacity:.3; cursor:default; }
+  /* access badge: tinted pill + icon + name (GitHub / Vercel role-badge pattern) */
+  .ab{ display:inline-flex; align-items:center; gap:5px; font-size:12px; font-weight:600; line-height:1; padding:4px 9px 4px 7px; border-radius:999px; white-space:nowrap;
+    color:var(--c); background:color-mix(in srgb, var(--c) 12%, var(--surface)); border:1px solid color-mix(in srgb, var(--c) 30%, transparent); }
+  [data-theme="dark"] .ab{ color:color-mix(in srgb, var(--c) 55%, white); background:color-mix(in srgb, var(--c) 20%, var(--surface)); border-color:color-mix(in srgb, var(--c) 45%, transparent); }
+  .ab.dim{ opacity:.55; } .ab svg{ flex:0 0 auto; }
+  .accbtn{ display:inline-flex; align-items:center; gap:6px; background:transparent; border:1px solid transparent; border-radius:999px; padding:2px 6px 2px 2px; cursor:pointer; color:var(--mut); font:inherit; }
+  .accbtn:hover, .accbtn[aria-expanded="true"]{ border-color:var(--line-2); background:var(--surface-2); } .accbtn:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
+  .chev-d{ display:inline-flex; opacity:.7; } .accbtn{ white-space:nowrap; } #envmgr td{ white-space:nowrap; }
+  #accmenu{ position:fixed; z-index:80; width:340px; max-width:calc(100vw - 16px); background:var(--surface); border:1px solid var(--line-2); border-radius:10px; box-shadow:0 12px 32px rgba(0,0,0,.22); padding:6px; }
+  .am-h{ font-size:11px; text-transform:uppercase; letter-spacing:.05em; color:var(--mut); padding:6px 8px 6px; }
+  .am-sep{ height:1px; background:var(--line); margin:4px 6px; }
+  .ai{ display:grid; grid-template-columns:96px 1fr 16px; align-items:center; gap:10px; width:100%; text-align:left; background:transparent; border:0; border-radius:7px; padding:8px; cursor:pointer; color:var(--ink-2); font:inherit; font-size:12.5px; }
+  .ai:hover, .ai:focus{ background:var(--surface-2); outline:none; } .ai.sel{ background:var(--accent-bg); } .ai-c{ color:var(--accent); font-weight:700; }
+  main.blocked #svchead, main.blocked .tabs, main.blocked #p-users, main.blocked #p-secrets, main.blocked #p-access, main.blocked #p-activity, main.blocked #p-approvals{ display:none !important; }
+  .hdrbtn{ margin-left:auto; display:inline-flex; align-items:center; gap:6px; height:32px; padding:0 11px; border:1px solid var(--line-2); background:var(--surface); color:var(--ink-2); border-radius:8px; cursor:pointer; font-size:12.5px; }
+  .hdrbtn:hover{ background:var(--surface-2); color:var(--ink); } .hdrbtn + .iconbtn{ margin-left:6px; }
+  .envpill{ font-size:10.5px; padding:0 6px; border-radius:8px; background:var(--surface-2); color:var(--ink-2); margin-left:5px; font-weight:500; vertical-align:1px; }
+  .modal{ position:fixed; inset:0; background:rgba(0,0,0,.42); align-items:flex-start; justify-content:center; padding:7vh 16px 16px; z-index:50; overflow:auto; }
+  .modal .card{ width:min(880px,100%); margin:0; }
+  .grp-h{ display:flex; align-items:center; gap:7px; padding:9px 11px 6px; border-radius:6px; font-size:11px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--mut); cursor:pointer; user-select:none; }
+  .grp-h:hover{ color:var(--ink-2); background:var(--surface-2); } .grp-h .cnt{ margin-left:auto; font-weight:500; background:var(--surface-2); border-radius:9px; padding:0 7px; letter-spacing:0; }
+  .grp-h .chev{ transition:transform .15s; } .grp.closed .chev{ transform:rotate(-90deg); } .grp.closed .grp-b{ display:none; }
+  .svc .x{ visibility:hidden; } .svc:hover .x{ visibility:visible; }
+  .svc .ico{ color:var(--mut); display:flex; } .svc.on .ico{ color:var(--accent); }
+  .svc .sub{ display:block; font-size:11.5px; color:var(--mut); font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  main{ flex:1; min-width:0; padding:18px 20px 64px; }
+  .card{ background:var(--surface); border:1px solid var(--line); border-radius:var(--radius); padding:15px 17px; margin-bottom:14px; box-shadow:var(--shadow); }
+  .banner{ border-color:var(--warn); } .banner h3{ margin:0 0 8px; font-size:13.5px; font-weight:600; color:var(--warn); display:flex;align-items:center;gap:7px; }
+  .item{ display:flex; flex-wrap:wrap; align-items:center; gap:9px; padding:9px 0; border-top:1px solid var(--line); }
+  .item:first-of-type{ border-top:0; }
+  .tabs{ display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:16px; flex-wrap:wrap; }
+  .tabs button{ border:0; border-bottom:2px solid transparent; background:none; padding:8px 12px; font-size:13px; color:var(--mut); cursor:pointer; margin-bottom:-1px; }
+  .tabs button:hover{ color:var(--ink-2); } .tabs button.on{ color:var(--ink); border-bottom-color:var(--accent); font-weight:500; }
+  .tscroll{ overflow-x:auto; } table{ width:100%; border-collapse:collapse; min-width:440px; }
+  th{ text-align:left; font-weight:500; font-size:11px; letter-spacing:.02em; text-transform:uppercase; color:var(--mut); padding:6px 8px; }
+  td{ padding:9px 8px; border-top:1px solid var(--line); vertical-align:middle; }
+  button:disabled{ opacity:.45; cursor:not-allowed; }
+  input,select{ font:inherit; font-size:13px; padding:7px 10px; border:1px solid var(--line-2); border-radius:var(--radius-sm); background:var(--surface); color:var(--ink); }
+  input:focus,select:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-bg); }
+  input::placeholder{ color:var(--mut); }
+  button.go{ background:var(--accent); color:#fff; border:0; padding:8px 14px; border-radius:var(--radius-sm); cursor:pointer; font-size:13px; font-weight:500; }
+  button.go:hover{ filter:brightness(1.06); } button.go:active{ transform:scale(.98); }
+  button.lt{ background:var(--surface); border:1px solid var(--line-2); color:var(--ink-2); padding:7px 12px; border-radius:var(--radius-sm); cursor:pointer; font-size:12.5px; }
+  button.lt:hover{ background:var(--surface-2); color:var(--ink); }
+  button.lt:disabled{ opacity:.45; cursor:default; } button.lt:disabled:hover{ background:var(--surface); color:var(--ink-2); }
+  .cell{ width:100%; border:1px solid transparent; background:none; font:inherit; font-size:12.5px; cursor:pointer; padding:8px 4px; border-radius:var(--radius-sm); color:var(--mut); }
+  .cell.set{ color:var(--ink); } .cell:hover{ background:var(--surface-2); border-color:var(--line); }
+  .pill{ font-size:11px; padding:2px 10px; border-radius:20px; font-weight:500; }
+  .po{background:var(--ok-bg);color:var(--ok)} .pg{background:var(--accent-bg);color:var(--accent-ink)} .pa{background:var(--warn-bg);color:var(--warn)} .pl{background:var(--danger-bg);color:var(--danger)}
+  .row{ display:flex; flex-wrap:wrap; gap:9px; align-items:center; margin-top:12px; }
+  #toast{ position:fixed; left:50%; bottom:22px; transform:translateX(-50%); background:var(--ink); color:var(--bg); padding:10px 17px; border-radius:9px; font-size:13px; display:none; box-shadow:0 6px 24px rgba(0,0,0,.18); }
+  @media(max-width:760px){
+    .wrap{ flex-direction:column; } .rail{ width:auto; padding:12px 14px 0; display:flex; gap:8px; overflow-x:auto; }
+    .rail .lbl, .grp-h{ display:none; } .grp-b{ display:contents !important; } .svc .sub{ display:none; } .svc{ margin-bottom:0; white-space:nowrap; } main{ padding:14px 14px 48px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <span class="logo">T</span><b>Teapot</b>
+  <span class="chip">vault unlocked</span>
+  <span class="mut" id="status" style="margin-left:4px"></span>
+  <button class="hdrbtn" onclick="openEnvs()" title="Environments shared by all services" aria-label="Environments"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg>Environments</button>
+  <button class="iconbtn" id="theme" title="Toggle light / dark" aria-label="Toggle theme"></button>
+</header>
+<div class="wrap">
+  <div class="rail">
+    <div class="railtop"><input id="q" type="search" placeholder="Search…" oninput="renderRail()" aria-label="Search services"><button class="go newbtn" onclick="newMenu(event)">+ New</button></div>
+    <div id="newmenu" class="menu" style="display:none">
+      <div class="mi" onclick="newSSH()"><b>SSH server</b><span class="mut">log in to a machine — commands, files</span></div>
+      <div class="mi" onclick="newAPIAsk()"><b>API</b><span class="mut">call an HTTP service with a key or token</span></div>
+      <div id="newapi" style="display:none;gap:6px;padding:6px 8px 4px"><input id="newapiname" placeholder="API name, e.g. stripe" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter')newAPI()"><button class="go" style="padding:6px 10px" onclick="newAPI()">Create</button></div>
+    </div>
+    <div id="rail"></div>
+  </div>
+  <main>
+    <div id="banner"></div>
+    <div id="svchead" style="margin-bottom:14px"></div>
+    <div class="tabs">
+      <button class="tb" data-t="users" onclick="tab('users')">Users</button>
+      <button class="tb on" data-t="secrets" onclick="tab('secrets')">Secrets</button>
+      <button class="tb" data-t="access" onclick="tab('access')">Access &amp; domains</button>
+      <button class="tb" data-t="activity" onclick="tab('activity')">Activity</button>
+      <button class="tb" data-t="approvals" onclick="tab('approvals')">Approvals <span id="apcount"></span></button>
+    </div>
+    <div id="p-users" style="display:none"></div>
+    <div id="p-secrets"></div>
+    <div id="p-access" style="display:none"></div>
+    <div id="p-activity" style="display:none"></div>
+    <div id="p-approvals" style="display:none"></div>
+  </main>
+</div>
+<div id="toast"></div>
+<div id="accmenu" role="listbox" style="display:none"></div>
+<div id="modal" class="modal" style="display:none" onclick="if(event.target===this)closeModal()"><div class="card" id="modalbody" role="dialog" aria-modal="true"></div></div>
+<script>
+(function initTheme(){
+  const ov=(location.hash.slice(1).match(/(?:^|&)theme=(dark|light)/)||[])[1];
+  const saved=localStorage.getItem('teapot-theme');
+  const dark = ov ? ov==='dark' : (saved ? saved==='dark' : matchMedia('(prefers-color-scheme:dark)').matches);
+  document.documentElement.setAttribute('data-theme', dark?'dark':'light');
+})();
+const SUN='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>';
+const MOON='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>';
+function paintThemeIcon(){ const dark=document.documentElement.getAttribute('data-theme')==='dark'; document.getElementById('theme').innerHTML = dark?SUN:MOON; }
+paintThemeIcon();
+document.getElementById('theme').onclick=function(){
+  const d=document.documentElement.getAttribute('data-theme')==='dark';
+  document.documentElement.setAttribute('data-theme', d?'light':'dark');
+  localStorage.setItem('teapot-theme', d?'light':'dark');
+  paintThemeIcon();
+};
+
+const HASH = location.hash.slice(1).split('&'), TOKEN = HASH[0];
+let ENVS = ['local','dev','stg','prod'];
+const NOREVEAL = ['SSH_KEY','SSH_KEY_PASSPHRASE']; // private keys are used, never shown
+// columns = the current service's envs (an SSH server may have just "default")
+function setEnvs(){ const s=svc(CUR); const list=(s&&s.kind==='ssh') ? s.envs.filter(e=>e.ssh) : (s?s.envs:[]); ENVS = list.length ? list.map(e=>e.name) : ['local','dev','stg','prod']; } // SSH servers: one column per login user
+let FOCUS = null, focusDone = false;
+HASH.slice(1).forEach(p=>{ if(p.startsWith('focus=')){ const v=p.slice(6).split('|').map(decodeURIComponent); FOCUS={kind:v[0],service:v[1],env:v[2],detail:v[3]}; }});
+let STATE = {services:[],needs:[],pendings:[]}, CUR = null, ACTS = [], TABNAME = (FOCUS&&FOCUS.kind==='approval')?'approvals':'secrets';
+function niId(s,e,n){ return ('ni-'+[s,e,n].join('-')).replace(/[^\w-]/g,'_'); }
+const H = { 'X-Teapot-Token': TOKEN, 'Content-Type':'application/json' };
+async function api(m,p,b){ const r=await fetch(p,{method:m,headers:H,body:b?JSON.stringify(b):undefined}); if(!r.ok) throw new Error(await r.text()); return r.headers.get('content-type')?.includes('json')?r.json():r.text(); }
+function esc(s){ return (s??'').toString().replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',2400); }
+function svc(name){ return STATE.services.find(s=>s.name===name); }
+
+async function load(){
+  try{ STATE = await api('GET','/api/state'); }catch(e){ document.getElementById('status').textContent='error: '+e.message; return; }
+  document.getElementById('status').textContent = STATE.services.length+' services';
+  if(!CUR && STATE.services.length) CUR = (FOCUS && svc(FOCUS.service)) ? FOCUS.service : STATE.services[0].name;
+  const ap = STATE.pendings.length; document.getElementById('apcount').innerHTML = ap?`<span class="pill pa">${ap}</span>`:'';
+  setEnvs(); renderRail(); renderBanner(); renderHead(); renderTab();
+}
+// Services grouped by their automatic type, like 1Password categories / Teleport
+// resource kinds: collapsible sections with an icon and a count.
+const KINDS=[
+  {k:'ssh', label:'SSH servers', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>'},
+  {k:'api', label:'APIs', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>'},
+  {k:'new', label:'Not set up', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 3"><circle cx="12" cy="12" r="9"/></svg>'},
+];
+const CHEV='<svg class="chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
+function closedGroups(){ try{ return JSON.parse(localStorage.getItem('teapot.closed')||'[]'); }catch(e){ return []; } }
+function toggleGroup(k){ let c=closedGroups(); c=c.includes(k)?c.filter(x=>x!==k):[...c,k]; try{ localStorage.setItem('teapot.closed',JSON.stringify(c)); }catch(e){} renderRail(); }
+function svcMatches(s,q){ if(!q) return true; q=q.toLowerCase();
+  return [s.name,s.detail,s.environment,...s.envs.map(e=>e.ssh||''),...s.envs.flatMap(e=>e.hosts||[])].some(x=>(x||'').toLowerCase().includes(q)); }
+function renderRail(){
+  const closed=closedGroups(), q=(document.getElementById('q')||{}).value||'';
+  const row=s=>`<div class="svc ${s.name===CUR?'on':''}" onclick="pick('${esc(s.name)}')" title="${esc(s.detail||'')}"><span class="ico">${(KINDS.find(x=>x.k===s.kind)||KINDS[2]).ico}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(s.name)}${s.environment?`<span class="envpill">${esc(s.environment)}</span>`:''}${s.also_api?' <span class="mut" style="font-size:11px">+ API</span>':''}<span class="sub">${esc(s.detail||'')}</span></span><span class="x" title="delete service" style="color:var(--mut);padding:0 2px;font-size:11px" onclick="event.stopPropagation();delService('${esc(s.name)}')">${XMARK}</span></div>`;
+  const items = KINDS.map(g=>{ const list=STATE.services.filter(s=>(s.kind||'new')===g.k && svcMatches(s,q)); if(!list.length) return '';
+      return `<div class="grp ${!q&&closed.includes(g.k)?'closed':''}"><div class="grp-h" onclick="toggleGroup('${g.k}')">${CHEV}<span>${g.label}</span><span class="cnt">${list.length}</span></div><div class="grp-b">${list.map(row).join('')}</div></div>`; }).join('')
+    || `<div class="mut" style="padding:8px 10px">${q?'nothing matches':'none yet — click + New'}</div>`;
+  document.getElementById('rail').innerHTML = items;
+}
+async function addService(){ const i=document.getElementById('newsvc'); const n=(i.value||'').trim(); if(!n)return; try{ await api('POST','/api/service',{name:n}); }catch(e){ toast(e.message); return; } CUR=n; toast('created '+n); load(); }
+async function delService(n){ if(!confirm('Delete service "'+n+'" and all its stored secrets?'))return; try{ await api('POST','/api/service-delete',{name:n}); }catch(e){ toast(e.message); return; } if(CUR===n) CUR=null; toast(n+' deleted'); load(); }
+function pick(n){ CUR=n; setEnvs(); renderRail(); renderHead(); renderTab(); }
+function renderHead(){
+  const s = svc(CUR); if(!s){ document.getElementById('svchead').textContent=''; return; }
+  const a = s.auth ? `auth: ${esc(s.auth.mode)}${s.auth.key?' '+esc(s.auth.key):''} → ${esc(s.auth.secret)} · applied automatically` : 'no default auth set';
+  if(s.kind==='ssh'){ // SSH server: name, environment, address, users
+    const users=s.envs.filter(e=>e.ssh), addr=users.length?users[0].ssh.split('@').slice(1).join('@'):'';
+    document.getElementById('svchead').innerHTML = `<span style="font-size:18px;font-weight:600">${esc(CUR)}</span>${s.environment?`<span class="envpill" style="font-size:11.5px;padding:1px 8px">${esc(s.environment)}</span>`:''} &nbsp;<span class="mut mono" style="font-size:12.5px">${esc(addr)}</span> <span class="mut" style="font-size:12.5px">· ${users.length} user${users.length===1?'':'s'}</span>`;
+    return; }
+  document.getElementById('svchead').innerHTML = `<span style="font-size:18px;font-weight:600">${esc(CUR)}</span> &nbsp;<span class="mut" style="font-size:13px">${a}</span>`;
+}
+function renderBanner(){
+  const el=document.getElementById('banner'); const parts=[];
+  STATE.needs.forEach(n=>{
+    if(n.kind==='secret'){ const id=niId(n.service,n.env,n.secret);
+      parts.push(`<div class="item" data-f="secret|${esc(n.service)}|${esc(n.env)}|${esc(n.secret)}"><span><b>Enter the secret</b> <span class="mono">${esc(n.secret)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> — paste its value to unblock the agent.</span>${n.secret==='SSH_KEY'?`<textarea id="${id}" rows="3" placeholder="paste the private key (PEM)" style="flex:1;min-width:170px;font:12px monospace"></textarea>`:`<input id="${id}" type="password" placeholder="paste ${esc(n.secret)} value" style="flex:1;min-width:170px">`}<button class="go" onclick="saveNeed('${esc(n.service)}','${esc(n.env)}','${esc(n.secret)}','${id}')">Save &amp; resume</button></div>`); }
+    else if(n.kind==='ssh'){ parts.push(sshForm(n)); }
+    else if(n.kind==='host'){ parts.push(`<div class="item" data-f="host|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}"><span><b>Allow the host</b> <span class="mono">${esc(n.host)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> so the agent may reach it.</span><button class="go" onclick="allow('${esc(n.service)}','${esc(n.env)}','${esc(n.host)}')">Allow &amp; resume</button></div>`); }
+  });
+  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'?` <span class="mono">${esc(p.code.replace(/^ssh: /,''))}</span>`:''}</span><button class="go" onclick="approve(${p.id},'once')">Approve once</button><button class="lt" onclick="deny(${p.id})">Deny</button></div>`));
+  // Rebuild only when the needs/approvals change (the 3 s poll must never reset a
+  // form being filled in); if it must rebuild, carry over what was typed.
+  const sig=JSON.stringify([STATE.needs,STATE.pendings,STATE.environments]);
+  document.querySelector('main').classList.toggle('blocked', parts.length>0); // hide the unrelated page below
+  if(el._sig!==sig){ el._sig=sig;
+    const kept={}; el.querySelectorAll('input,select,textarea').forEach(f=>{ if(f.id) kept[f.id]=f.type==='checkbox'||f.type==='radio'?{c:f.checked}:{v:f.value}; });
+    el.innerHTML = parts.length ? `<div class="card banner"><h3>Teapot needs you to continue</h3>${parts.join('')}</div>` : '';
+    STATE.needs.filter(n=>n.kind==='ssh').forEach(n=>sshLoadKeys(niId(n.service,n.env,'ssh'), true));
+    for(const id in kept){ const f=document.getElementById(id); if(!f) continue; if('c' in kept[id]) f.checked=kept[id].c; else f.value=kept[id].v; }
+    el.querySelectorAll('[data-for-input]').forEach(b=>{ const h=document.getElementById(b.dataset.forInput); if(h) setPick(b.id,h.value); }); }
+  applyFocus();
+}
+// ---- SSH setup form ----------------------------------------------------------
+// One form for every SSH case: the agent asked for a new server/user ("need", shown
+// in the banner), "+ New → SSH server", "+ add user", and "Edit" (both in a modal).
+// Host, port and username are separate fields; the username is required.
+function splitHost(t){ // [user@]host[:port] → parts
+  const m=(t||'').trim().match(/^(?:([^@]+)@)?(\[[^\]]+\]|[^:]+)(?::(\d+))?$/)||[];
+  return {user:m[1]||'', host:(m[2]||'').replace(/^\[|\]$/g,''), port:m[3]||''};
+}
+function pinnedFor(service){ // a server's pinned host key, to pre-trust it when adding/editing users
+  const s=svc(service); const e=s&&s.envs.find(x=>x.ssh&&x.login&&x.login.host_key);
+  return e ? {key:e.login.host_key, fp:e.login.fingerprint, addr:e.ssh.split('@').slice(1).join('@')} : null;
+}
+// Access levels, most → least permissive. Colour = risk: red lets the agent do the
+// most unattended, grey lets it do nothing. Every list and indicator uses this order.
+// Shown as a tinted badge with an icon (GitHub / Vercel / Linear role-badge pattern)
+// and chosen from a menu of badges + one-line descriptions with a ✓ on the current one.
+const ACCESS=[
+  {v:'full',    color:'#dc2626', name:'Full',    label:'Everything, never asks'},
+  {v:'open',    color:'#ea580c', name:'Open',    label:'Anything except secrets, sudo and deletes'},
+  {v:'guarded', color:'#b45309', name:'Guarded', label:'Reads freely, asks before changes'},
+  {v:'ask',     color:'#15803d', name:'Ask',     label:'Asks before every command'},
+  {v:'locked',  color:'#64748b', name:'Locked',  label:'Nothing — the agent is blocked'},
+];
+const SVG=p=>`<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${p}</svg>`;
+const ACC_ICON={
+  full:   SVG('<path d="M13 2 3 14h9l-1 8 10-12h-9l1-8z"/>'),                                   // bolt
+  open:   SVG('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.5-2"/>'), // unlocked
+  guarded:SVG('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'),                        // shield
+  ask:    SVG('<circle cx="12" cy="12" r="10"/><path d="M9.1 9a3 3 0 0 1 5.8 1c0 2-3 3-3 3M12 17h.01"/>'), // question
+  locked: SVG('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>'),   // lock
+};
+const CHEV_DOWN='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+function accColor(v){ return (ACCESS.find(a=>a.v===v)||{}).color||'#64748b'; }
+function accBadge(v, dim){ const a=ACCESS.find(x=>x.v===v); if(!a) return '';
+  return `<span class="ab${dim?' dim':''}" style="--c:${a.color}" title="${esc(a.label)}">${ACC_ICON[v]}${a.name}</span>`; }
+// A badge button that opens the level menu. fallback {label, level} adds a first
+// "inherit" option whose value is "" (e.g. "Default", "Same as default").
+const PICKS={}; let pickSeq=0;
+function accPicker(value, onPick, fallback){
+  const id='ap'+(++pickSeq); PICKS[id]={value:value||'', onPick, fallback};
+  if(pickSeq%100===0) for(const k in PICKS) if(!document.getElementById(k)) delete PICKS[k]; // forget pickers no longer on screen
+  return `<button type="button" class="accbtn" id="${id}" onclick="openAccMenu('${id}')" onkeydown="if(event.key==='ArrowDown'){event.preventDefault();openAccMenu('${id}')}" aria-haspopup="listbox" aria-expanded="false" aria-label="agent access">${pickFace(id)}</button>`;
+}
+function pickFace(id){ const p=PICKS[id];
+  const badge = p.value ? accBadge(p.value) : `${accBadge(p.fallback.level,true)}<span class="mut" style="font-size:11.5px">${esc(p.fallback.label)}</span>`;
+  return badge+`<span class="chev-d">${CHEV_DOWN}</span>`; }
+function setPick(id, v){ const p=PICKS[id]; if(!p) return; p.value=v||''; const b=document.getElementById(id); if(b) b.innerHTML=pickFace(id); }
+function openAccMenu(id){
+  const p=PICKS[id], btn=document.getElementById(id), m=document.getElementById('accmenu'); if(!p||!btn) return;
+  if(m.dataset.for===id && m.style.display==='block'){ closeAccMenu(); return; }
+  const row=(v,badge,desc)=>`<button type="button" role="option" class="ai${(p.value||'')===v?' sel':''}" aria-selected="${(p.value||'')===v}" onclick="choosePick('${id}','${v}')">
+      <span class="ai-b">${badge}</span><span class="ai-d">${desc}</span><span class="ai-c">${(p.value||'')===v?'✓':''}</span></button>`;
+  m.innerHTML = `<div class="am-h">Agent may · most → least permissive</div>`
+    + (p.fallback ? row('', accBadge(p.fallback.level,true), `<b>${esc(p.fallback.label)}</b> — currently ${esc(p.fallback.level)}`)+'<div class="am-sep"></div>' : '')
+    + ACCESS.map(a=>row(a.v, accBadge(a.v), esc(a.label))).join('');
+  m.dataset.for=id; m.style.display='block'; btn.setAttribute('aria-expanded','true');
+  const r=btn.getBoundingClientRect(), mw=m.offsetWidth, mh=m.offsetHeight;
+  m.style.left=Math.max(8, Math.min(r.left, innerWidth-mw-8))+'px';
+  m.style.top=(r.bottom+6+mh>innerHeight ? Math.max(8, r.top-6-mh) : r.bottom+6)+'px';
+  (m.querySelector('.ai.sel')||m.querySelector('.ai')).focus();
+}
+function closeAccMenu(){ const m=document.getElementById('accmenu'); if(m.style.display!=='block') return;
+  const b=document.getElementById(m.dataset.for); m.style.display='none'; if(b){ b.setAttribute('aria-expanded','false'); b.focus(); } m.dataset.for=''; }
+function choosePick(id, v){ const p=PICKS[id]; closeAccMenu(); if(!p) return; setPick(id, v); p.onPick(v); }
+document.addEventListener('keydown',e=>{ const m=document.getElementById('accmenu'); if(!m||m.style.display!=='block') return;
+  const items=[...m.querySelectorAll('.ai')], i=items.indexOf(document.activeElement);
+  if(e.key==='Escape'){ e.preventDefault(); e.stopPropagation(); closeAccMenu(); }
+  else if(e.key==='ArrowDown'){ e.preventDefault(); items[Math.min(items.length-1,i+1)].focus(); }
+  else if(e.key==='ArrowUp'){ e.preventDefault(); items[Math.max(0,i-1)].focus(); }
+  else if(e.key==='Tab'){ closeAccMenu(); } }, true);
+document.addEventListener('mousedown',e=>{ const m=document.getElementById('accmenu'); if(m&&m.style.display==='block'&&!m.contains(e.target)&&!e.target.closest('.accbtn')) closeAccMenu(); });
+addEventListener('scroll',()=>closeAccMenu(),true); addEventListener('resize',()=>closeAccMenu());
+function sshForm(n){
+  const mode=n.mode||'need', modal=mode!=='need', id=modal?'m-ssh':niId(n.service,n.env,'ssh');
+  const t=splitHost(n.host||''), pin=n.service?pinnedFor(n.service):null;
+  const pinned = pin && (!t.host || splitHost(pin.addr).host===t.host) ? pin : null; // same server → already trusted
+  const lg=n.login||{}, editing=mode==='edit', srvLocked=mode==='edit'||mode==='add-user';
+  const curEnv=n.environment||(svc(n.service)||{}).environment||'';
+  const envSel=`<select id="${id}-envsel" style="width:130px" onchange="sshEnvPick('${id}')"><option value="">— none —</option>${STATE.environments.map(e=>`<option ${e.name===curEnv?'selected':''}>${esc(e.name)}</option>`).join('')}</select>`;
+  if(!n.access && curEnv && mode!=='edit') n.access=envAccess(curEnv,'ssh');
+  const title = mode==='need' ? `<b>Set up SSH access</b> — the agent wants to run a command on <span class="mono">${esc(n.host||n.service)}</span>. Teapot will log in for it; it never sees the key or password.`
+    : mode==='new' ? '<b>New SSH server</b> — Teapot logs in for the agent; the agent never sees the key or password.'
+    : mode==='add-user' ? `<b>Add a user</b> to <span class="mono">${esc(n.service)}</span> — each user has its own login and its own access level.`
+    : `<b>Edit user</b> <span class="mono">${esc(n.user)}</span> on <span class="mono">${esc(n.service)}</span> — leave a password empty to keep it.`;
+  const keyBox = pinned ? `<span id="${id}-key" data-key="${esc(pinned.key)}"><span class="mono">${esc(pinned.fp)}</span> <label><input type="checkbox" id="${id}-trust" checked> trusted</label></span>`
+    : `<span id="${id}-key" class="mut">not checked yet</span>`;
+  const pwHint = editing&&lg.has_password ? '•••••••• saved — type to replace' : '';
+  const sudoHint = editing&&lg.has_sudo ? '•••••••• saved — type to replace' : 'optional — if different from the login password';
+  const isKey = editing ? lg.auth==='key' : false;
+  return `<div class="item" data-f="ssh|${esc(n.service)}|${esc(n.env||'')}|${esc(n.host||'')}" data-mode="${mode}" data-env="${esc(editing?n.env:'')}" data-haspw="${lg.has_password?1:''}" data-keyname="${esc(lg.key_name||'')}" style="display:block">
+  <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="eye" title="dismiss — the agent's request gets 'not set up'" onclick='dismissNeed(${JSON.stringify({kind:"ssh",service:n.service,env:n.env||"",host:n.host||""}).replace(/'/g,"&#39;")})'>${XMARK}</button>`:''}</div>
+  <div style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:7px 10px;align-items:center;max-width:640px">
+    <span class="mut">Name</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-svc" value="${esc(n.service||'')}" placeholder="e.g. web-prod or vpn" style="flex:1;min-width:0" ${srvLocked?'readonly':''} oninput="sshFieldOk(this)"><span class="mut">env</span>${envSel}</span>
+    <span class="mut">Server</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(t.host||(pinned?splitHost(pinned.addr).host:''))}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sshKeyReset('${id}');sshFieldOk(this)"><span class="mut">port</span><input id="${id}-port" value="${esc(t.port||(pinned?splitHost(pinned.addr).port:'')||'22')}" style="width:62px" inputmode="numeric" oninput="sshKeyReset('${id}')"><button class="lt" onclick="sshFetchKey('${id}')">Check host key</button></span>
+    <span class="mut">Username</span><span><input id="${id}-user" value="${esc(n.user||t.user)}" placeholder="login user on the server, e.g. root or ubuntu" style="width:100%" ${editing?'readonly':''} oninput="sshFieldOk(this)" autocomplete="off"></span>
+    <span class="mut">Host key</span>${keyBox}
+    <span class="mut">Login with</span><span><label><input type="radio" name="${id}-how" value="pw" ${isKey?'':'checked'} onchange="sshHow('${id}')"> password</label> &nbsp; <label><input type="radio" name="${id}-how" value="key" ${isKey?'checked':''} onchange="sshHow('${id}')"> private key</label></span>
+    <span class="mut" id="${id}-pwl">Password</span><input id="${id}-pw" type="password" autocomplete="new-password" placeholder="${pwHint}" oninput="sshFieldOk(this)">
+    <span class="mut" id="${id}-ksl" style="display:none">Key</span><select id="${id}-ks" style="display:none;width:100%;min-width:0" onchange="sshKeyPick('${id}')"><option value="">loading keys…</option></select>
+    <span class="mut" id="${id}-kpl" style="display:none">Key passphrase</span><input id="${id}-kp" type="password" placeholder="only if the key has one" style="display:none" autocomplete="new-password">
+    <span class="mut">Sudo password</span><input id="${id}-sudo" type="password" placeholder="${sudoHint}" autocomplete="new-password">
+    <span class="mut">Agent may</span><span style="display:flex;align-items:center;gap:10px"><input type="hidden" id="${id}-acc" value="${esc(n.access||'guarded')}">${(()=>{ const pid=accPicker(n.access||'guarded', v=>{ const h=document.getElementById(id+'-acc'); h.value=v; h.dataset.touched=1; accDesc(id); }); return pid.replace('class="accbtn"','class="accbtn" data-for-input="'+id+'-acc"'); })()}<span class="mut" id="${id}-accdesc" style="font-size:12.5px">${esc((ACCESS.find(a=>a.v===(n.access||'guarded'))||{}).label||'')}</span></span>
+  </div>
+  <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="go" id="${id}-save" onclick="sshSave('${id}')">${mode==='need'?'Save &amp; resume':'Save'}</button>${modal?'<button class="lt" onclick="closeModal()">Cancel</button>':''} <span id="${id}-msg" class="mut" style="font-size:12.5px">${mode==='need'?'Saving checks the server\'s key, then resumes the agent\'s waiting call.':''}</span></div></div>`;
+}
+// default access an environment gives a kind of service (see store.GlobalEnv.AccessFor)
+function builtinAccess(name){ return name==='local'?'open':name==='dev'?'guarded':'ask'; }
+function envAccess(name, kind){ const g=STATE.environments.find(x=>x.name===name); if(!g) return 'guarded';
+  return (g.by_kind&&g.by_kind[kind]) || g.access || builtinAccess(name); }
+function accDesc(id){ const d=document.getElementById(id+'-accdesc'), v=document.getElementById(id+'-acc').value; if(d) d.textContent=(ACCESS.find(a=>a.v===v)||{}).label||''; }
+function sshEnvPick(id){ const acc=document.getElementById(id+'-acc'), env=document.getElementById(id+'-envsel').value;
+  if(acc.dataset.touched || sshItem(id).dataset.mode==='edit') return;
+  acc.value = env ? envAccess(env,'ssh') : 'guarded'; const btn=document.querySelector(`[data-for-input="${id}-acc"]`); if(btn) setPick(btn.id, acc.value); accDesc(id);
+  sshMsg(id, env ? `Agent access set to the ${env} default for SSH (${acc.value}) — change it if needed.` : ''); }
+async function dismissNeed(n){ try{ await api('POST','/api/need-dismiss',n); }catch(e){ toast(e.message); return; } load(); }
+function sshAddr(id){ // host[:port] for the API (the username goes separately)
+  const h=document.getElementById(id+'-host').value.trim(), p=document.getElementById(id+'-port').value.trim()||'22';
+  return (h.includes(':')?'['+h+']':h)+':'+p;
+}
+function sshFieldBad(el){ el.style.borderColor='var(--warn)'; el.style.boxShadow='0 0 0 3px rgba(217,119,6,.18)'; el.focus(); }
+function sshFieldOk(el){ el.style.borderColor=''; el.style.boxShadow=''; }
+// Key mode: pick a key from ~/.ssh by NAME. The key itself is never shown or sent here.
+const SSHKEYS = {};
+function sshItem(id){ return document.getElementById(id+'-save').closest('.item'); }
+function sshHow(id){ const key=document.querySelector(`input[name="${id}-how"]:checked`).value==='key';
+  ['pwl','pw'].forEach(f=>document.getElementById(id+'-'+f).style.display=key?'none':'');
+  ['ksl','ks'].forEach(f=>document.getElementById(id+'-'+f).style.display=key?'':'none');
+  if(key && !SSHKEYS[id]) sshLoadKeys(id); else sshKeyPick(id); }
+async function sshLoadKeys(id, auto){
+  const sel=document.getElementById(id+'-ks'), hostEl=document.getElementById(id+'-host');
+  let r; try{ r=await api('POST','/api/ssh/keys',{addr:hostEl.value.trim()}); }catch(e){ sel.innerHTML='<option value="">could not list ~/.ssh</option>'; sshKeyPick(id); return; }
+  SSHKEYS[id]=r.keys;
+  const cur=sshItem(id).dataset.keyname, want=cur||(r.hint&&r.hint.key)||'';
+  sel.innerHTML = r.keys.length ? r.keys.map(k=>`<option value="${esc(k.name)}" ${k.name===want?'selected':''}>${esc(k.name)}</option>`).join('')
+    : '<option value="">no private keys in ~/.ssh</option>';
+  if(!want){ const d=r.keys.find(k=>k.name==='id_ed25519')||r.keys[0]; if(d) sel.value=d.name; }
+  const mode=sshItem(id).dataset.mode;
+  if(r.hint && mode!=='edit'){ // fill what ~/.ssh/config knows about this host; never overwrite what the user typed
+    if(r.hint.hostname) hostEl.value=r.hint.hostname; // alias → real host
+    const u=document.getElementById(id+'-user'), p=document.getElementById(id+'-port');
+    if(r.hint.user && !u.value.trim()) u.value=r.hint.user;
+    if(r.hint.port && (p.value.trim()===''||p.value.trim()==='22')) p.value=r.hint.port; }
+  if(auto && want && mode!=='edit'){ document.querySelector(`input[name="${id}-how"][value="key"]`).checked=true; sshHow(id); return; } // ~/.ssh/config names a key: start in key mode
+  sshKeyPick(id); }
+function sshKeyPick(id){
+  const key=document.querySelector(`input[name="${id}-how"]:checked`).value==='key', v=document.getElementById(id+'-ks').value;
+  const k=(SSHKEYS[id]||[]).find(x=>x.name===v);
+  ['kpl','kp'].forEach(f=>document.getElementById(id+'-'+f).style.display=key&&k&&k.encrypted?'':'none'); }
+function sshMsg(id, text, bad){ const m=document.getElementById(id+'-msg'); m.textContent=text; m.style.color=bad?'var(--warn)':''; }
+function sshKeyReset(id){ const box=document.getElementById(id+'-key'); if(box.dataset.key){ delete box.dataset.key; box.className='mut'; box.textContent='not checked yet'; }
+  const b=document.getElementById(id+'-save'); if(b&&b.dataset.trust){ delete b.dataset.trust; b.textContent=sshItem(id).dataset.mode==='need'?'Save & resume':'Save'; } }
+// Fetch the server's host key and ask the human to confirm its fingerprint.
+async function sshFetchKey(id){
+  const box=document.getElementById(id+'-key'), hostEl=document.getElementById(id+'-host');
+  if(!hostEl.value.trim()){ sshFieldBad(hostEl); sshMsg(id,'Enter the server\'s host name or IP.',true); return false; }
+  box.textContent='connecting…';
+  try{ const r=await api('POST','/api/ssh/hostkey',{addr:sshAddr(id)});
+    box.dataset.key=r.key; box.className='';
+    box.innerHTML=`<span class="mono">${esc(r.type)} ${esc(r.fingerprint)}</span><br><label><input type="checkbox" id="${id}-trust" onchange="if(this.checked) sshMsg('${id}','Key trusted — press Save.')"> I trust this server's key</label> <span class="mut" style="font-size:12px">(compare with <span class="mono">ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</span> on the server)</span>`;
+    return true;
+  }catch(e){ delete box.dataset.key; box.textContent='could not connect'; sshMsg(id,'Could not reach the server: '+e.message,true); return false; }
+}
+async function sshSave(id){
+  const el=f=>document.getElementById(id+'-'+f), v=f=>el(f).value, key=document.querySelector(`input[name="${id}-how"]:checked`).value==='key';
+  const it=sshItem(id), mode=it.dataset.mode, editing=mode==='edit';
+  if(!v('svc').trim()){ sshFieldBad(el('svc')); sshMsg(id,'Give the server a name (e.g. web-prod).',true); return; }
+  if(!v('host').trim()){ sshFieldBad(el('host')); sshMsg(id,'Enter the server\'s host name or IP.',true); return; }
+  if(!/^\d{1,5}$/.test(v('port').trim()||'22')){ sshFieldBad(el('port')); sshMsg(id,'Port must be a number (usually 22).',true); return; }
+  if(!v('user').trim()){ sshFieldBad(el('user')); sshMsg(id,'Username is missing — enter the login user on the server (e.g. root).',true); return; }
+  if(/[@\s]/.test(v('user').trim())){ sshFieldBad(el('user')); sshMsg(id,'Username only — no @ or spaces (e.g. root).',true); return; }
+  if(key && !v('ks')){ sshMsg(id,'Choose a key (none found in ~/.ssh) or use a password.',true); return; }
+  if(!key && !v('pw') && !(editing && it.dataset.haspw)){ sshFieldBad(el('pw')); sshMsg(id,'Enter the password, or switch to private key.',true); return; }
+  const box=el('key');
+  const btn0=el('save');
+  if(!box.dataset.key){ // first press: fetch the key, show its fingerprint, offer "Trust key & save"
+    btn0.disabled=true; sshMsg(id,'Checking the server…');
+    const got=await sshFetchKey(id); btn0.disabled=false;
+    if(got){ btn0.textContent='Trust key & save'; btn0.dataset.trust='1'; sshMsg(id,'Check the server\'s fingerprint above, then press “Trust key & save”.'); }
+    return;
+  }
+  const trust=el('trust');
+  if(trust && !trust.checked && btn0.dataset.trust){ trust.checked=true; } // "Trust key & save" = tick + save
+  if(!trust || !trust.checked){ sshMsg(id,'Tick “I trust this server\'s key” above, then press Save.',true); return; }
+  const body={service:v('svc').trim(),env:it.dataset.env||v('user').trim(),addr:sshAddr(id),user:v('user').trim(),hostKey:box.dataset.key,
+    environment:v('envsel'),access:v('acc'),password:key?'':v('pw'),keyPassphrase:key?v('kp'):'',sudoPassword:v('sudo')};
+  if(key) body.keyName=v('ks');
+  const btn=el('save'); btn.disabled=true; sshMsg(id,'Saving…');
+  try{ await api('POST','/api/ssh/setup',body); }
+  catch(e){ btn.disabled=false; sshMsg(id,'Not saved: '+e.message.trim(),true); return; }
+  if(mode!=='need') closeModal();
+  CUR=body.service; toast(mode==='need'?body.service+' saved — the agent continues':body.service+' saved'); load();
+}
+
+// ---- modal ----
+function openModal(html){ const m=document.getElementById('modal'); document.getElementById('modalbody').innerHTML=html; m.style.display='flex'; const i=m.querySelector('input:not([readonly]),select'); if(i) i.focus(); }
+function closeModal(){ document.getElementById('modal').style.display='none'; document.getElementById('modalbody').innerHTML=''; delete SSHKEYS['m-ssh']; }
+document.addEventListener('keydown',e=>{ if(e.key==='Escape' && document.getElementById('modal').style.display==='flex') closeModal(); });
+function openSSH(n){ openModal(sshForm(n)); const id='m-ssh';
+  if(document.querySelector(`input[name="${id}-how"]:checked`).value==='key') sshHow(id); else sshLoadKeys(id, n.mode==='new'); }
+
+// ---- + New ----
+function newMenu(ev){ ev.stopPropagation(); const m=document.getElementById('newmenu'); m.style.display=m.style.display==='block'?'none':'block'; document.getElementById('newapi').style.display='none'; }
+document.addEventListener('click',e=>{ const m=document.getElementById('newmenu'); if(m && !m.contains(e.target)) m.style.display='none'; });
+function newSSH(){ document.getElementById('newmenu').style.display='none'; openSSH({mode:'new', service:'', host:''}); }
+function newAPIAsk(){ const b=document.getElementById('newapi'); b.style.display='flex'; document.getElementById('newapiname').focus(); }
+async function newAPI(){ const n=document.getElementById('newapiname').value.trim(); if(!n) return;
+  try{ await api('POST','/api/service',{name:n}); }catch(e){ toast(e.message); return; }
+  document.getElementById('newmenu').style.display='none'; CUR=n; TABNAME='secrets'; toast('created '+n); load(); }
+
+// ---- global environments ----
+// Environments: one shared list. Each row shows what uses it, per type:
+// SSH servers tagged with it, and APIs that have something set up in it (an
+// allowed host or a secret) — every API has every environment, so an empty one
+// doesn't count as "connected".
+function envUsage(name){ // name: current (saved) name
+  const ssh=STATE.services.filter(s=>s.kind==='ssh' && s.environment===name);
+  const apis=STATE.services.filter(s=>s.kind!=='ssh' && s.envs.some(e=>e.name===name && ((e.hosts||[]).length || (e.secrets||[]).length)));
+  return {ssh, apis};
+}
+let ENVDRAFT=[];
+const KIND_LABEL={ssh:'SSH servers', api:'APIs'};
+const LEVELS=ACCESS.map(a=>a.v);
+function openEnvs(){
+  ENVDRAFT=STATE.environments.map(g=>({name:g.name, from:g.name, access:g.access||'', by_kind:Object.assign({},g.by_kind||{})}));
+  openModal(`<div id="envmgr" style="display:block"></div>`); renderEnvMgr(); }
+function lvlPicker(val, fallbackLabel, fallbackLevel, onPick){ return accPicker(val, onPick, {label:fallbackLabel, level:fallbackLevel}); }
+function renderEnvMgr(){
+  const rows=ENVDRAFT.map((e,i)=>{ const u=e.from?envUsage(e.from):{ssh:[],apis:[]}, parts=[];
+    if(u.ssh.length) parts.push(`<button class="usechip" title="${esc(u.ssh.map(s=>s.name).join(', '))}" onclick="envShow('${esc(e.from)}')">SSH: ${u.ssh.length}</button>`);
+    if(u.apis.length) parts.push(`<span class="usechip" title="${esc(u.apis.map(s=>s.name).join(', '))}">API: ${u.apis.length}</span>`);
+    const base=e.access||builtinAccess(e.name);
+    return `<tr><td><input value="${esc(e.name)}" style="width:110px;font-family:var(--mono,monospace);font-size:12.5px;padding:4px 7px" oninput="envRename(${i},this.value)" title="rename"> <span id="envhint-${i}">${envHint(e)}</span></td>
+      <td>${lvlPicker(e.access, 'default', builtinAccess(e.name), v=>{ ENVDRAFT[i].access=v; renderEnvMgr(); })}</td>
+      ${Object.keys(KIND_LABEL).map(k=>`<td>${lvlPicker(e.by_kind[k]||'', 'inherits', base, v=>{ ENVDRAFT[i].by_kind[k]=v; })}</td>`).join('')}
+      <td>${parts.join(' ')||'<span class="mut">not used</span>'}</td>
+      <td style="white-space:nowrap;text-align:right"><button class="eye" title="move up" ${i?'':'disabled'} onclick="envMove(${i},-1)">↑</button><button class="eye" title="move down" ${i<ENVDRAFT.length-1?'':'disabled'} onclick="envMove(${i},1)">↓</button> <button class="eye" title="remove" onclick="envDrop(${i})">${XMARK}</button></td></tr>`; }).join('');
+  document.getElementById('envmgr').innerHTML=`<div style="margin-bottom:4px"><b>Environments</b></div>
+    <div class="mut" style="font-size:12.5px;margin-bottom:12px">One list for everything. <b>Agent access</b> is the default for anything new set up in that environment; the per-type columns override it (e.g. stricter for SSH than for APIs). Existing servers and APIs keep their own setting. Rename in place — everything using the old name follows.</div>
+    <div class="tscroll"><table style="min-width:640px"><thead><tr><th>environment</th><th>agent access</th>${Object.values(KIND_LABEL).map(l=>`<th>${l}</th>`).join('')}<th>used by</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div style="display:flex;gap:6px;margin-top:10px"><input id="envnew" placeholder="add an environment, e.g. qa" style="flex:1" onkeydown="if(event.key==='Enter')envAdd()"><button class="lt" onclick="envAdd()">Add</button></div>
+    <div id="envmsg" class="mut" style="font-size:12.5px;margin-top:8px"></div>
+    <div style="margin-top:12px;display:flex;gap:10px"><button class="go" onclick="saveEnvs()">Save</button><button class="lt" onclick="closeModal()">Cancel</button></div>`;
+}
+function envHint(e){ return !e.from?'<span class="pill po">new</span>':(e.from!==e.name?`<span class="mut" style="font-size:11px">was ${esc(e.from)}</span>`:''); }
+function envRename(i,v){ ENVDRAFT[i].name=v.trim(); document.getElementById('envhint-'+i).innerHTML=envHint(ENVDRAFT[i]); } // no re-render: keeps focus and the next click
+function envMsg(t){ document.getElementById('envmsg').textContent=t; document.getElementById('envmsg').style.color=t?'var(--warn)':''; }
+function envAdd(){ const i=document.getElementById('envnew'), v=i.value.trim(); if(!v) return;
+  if(!/^[A-Za-z0-9_.-]{1,64}$/.test(v)){ envMsg('Use letters, digits, _ . - only.'); return; }
+  if(!ENVDRAFT.some(e=>e.name===v)) ENVDRAFT.push({name:v, from:'', access:'', by_kind:{}}); renderEnvMgr(); document.getElementById('envnew').focus(); }
+function envMove(i,d){ const j=i+d; [ENVDRAFT[i],ENVDRAFT[j]]=[ENVDRAFT[j],ENVDRAFT[i]]; renderEnvMgr(); }
+function envDrop(i){ const e=ENVDRAFT[i], u=e.from?envUsage(e.from):{ssh:[],apis:[]};
+  if(ENVDRAFT.length===1){ envMsg('Keep at least one environment.'); return; }
+  if((u.ssh.length||u.apis.length) && !confirm(`"${e.name}" is used by ${u.ssh.length} SSH server(s) and ${u.apis.length} API(s). Remove it from the list anyway? They keep their settings.`)) return;
+  ENVDRAFT.splice(i,1); renderEnvMgr(); }
+function envShow(e){ closeModal(); const q=document.getElementById('q'); q.value=e; renderRail(); q.focus(); }
+async function saveEnvs(){
+  const names=ENVDRAFT.map(e=>e.name);
+  if(names.some(n=>!/^[A-Za-z0-9_.-]{1,64}$/.test(n))){ envMsg('Names: letters, digits, _ . - only, not empty.'); return; }
+  if(new Set(names).size!==names.length){ envMsg('Two environments have the same name.'); return; }
+  const renames=ENVDRAFT.filter(e=>e.from&&e.from!==e.name);
+  if(renames.length && !confirm('Rename '+renames.map(e=>e.from+' → '+e.name).join(', ')+'? Everything using the old name moves to the new one.')) return;
+  try{ await api('POST','/api/envs',{envs:ENVDRAFT}); }catch(e){ envMsg(e.message); return; }
+  closeModal(); toast('environments saved'); load(); }
+
+// ---- SSH server page: Users ----
+const RESERVED=['SSH_KEY','SSH_KEY_PASSPHRASE','SSH_PASSWORD','SUDO_PASSWORD'];
+function renderUsers(){
+  const s=svc(CUR), el=document.getElementById('p-users'); if(!s){ el.innerHTML=''; return; }
+  const sig=JSON.stringify(s); if(el._sig===sig) return; el._sig=sig; // unchanged → keep menus / focus
+  const users=s.envs.filter(e=>e.ssh);
+  const rows=users.map(e=>{ const l=e.login||{}, u=e.ssh.split('@')[0];
+    const login = l.auth==='key' ? `<span title="private key, used in place — never shown">🔑 ${esc(l.key_name||'key')}</span>` : `<span class="mono" title="password — never shown">${l.has_password?'••••••••':'<span class="mut">not set</span>'}</span>`;
+    const envc = s.environment ? `<span class="envpill" style="margin:0">${esc(s.environment)}</span>` : '<span class="mut">—</span>';
+    const sel=accPicker(e.access, v=>setAccess(e.name,v).then(load));
+    return `<tr class="${e.disabled?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${e.disabled?'':'checked'} title="turn this user on / off" onchange="toggleEnv('${esc(e.name)}',this.checked)"></td>
+      <td><b>${esc(u)}</b></td><td>${login}</td><td>${envc}</td><td>${sel}</td>
+      <td style="white-space:nowrap;text-align:right"><button class="lt" style="padding:4px 10px" onclick="editSSHUser('${esc(e.name)}')">Edit</button> <button class="eye" title="remove this user" onclick="delSSHUser('${esc(e.name)}','${esc(u)}')">${XMARK}</button></td></tr>`; }).join('');
+  const extra=[]; users.forEach(e=>e.secrets.filter(x=>!RESERVED.includes(x.name)).forEach(x=>extra.push({env:e.name,user:e.ssh.split('@')[0],name:x.name})));
+  el.innerHTML=`<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="mut" style="flex:1">Each user logs in with its own password or key and has its own access level. Passwords and keys are never shown.</span><button class="go" onclick="addSSHUser()">+ Add user</button></div>
+    <div class="tscroll"><table style="min-width:600px"><thead><tr><th></th><th>user</th><th>login</th><th>env</th><th>agent may</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`
+    + (extra.length?`<div class="card"><div class="mut" style="margin-bottom:8px">Secrets stored for commands (used as <span class="mono">{{secret.NAME}}</span>; values never shown)</div>${extra.map(x=>`<span class="hostchip mono">${esc(x.user)} · ${esc(x.name)}<button class="hx" title="delete" onclick="delSSHSecret('${esc(x.env)}','${esc(x.name)}')">${XMARK}</button></span>`).join(' ')}</div>`:'');
+}
+function editSSHUser(env){ const s=svc(CUR), e=s.envs.find(x=>x.name===env); if(!e) return;
+  openSSH({mode:'edit', service:CUR, env, user:e.ssh.split('@')[0], host:e.ssh, login:e.login, access:e.access, environment:s.environment}); }
+function addSSHUser(){ const s=svc(CUR), e=s&&s.envs.find(x=>x.ssh); openSSH({mode:'add-user', service:CUR, host:e?e.ssh.split('@').slice(1).join('@'):'', environment:s&&s.environment}); }
+async function delSSHUser(env,u){ if(!confirm('Remove user "'+u+'" from '+CUR+'? Its password, key choice and access level are deleted.')) return;
+  try{ await api('POST','/api/ssh/user-delete',{service:CUR,env}); }catch(e){ toast(e.message); return; } toast(u+' removed'); load(); }
+async function delSSHSecret(env,name){ if(!confirm('Delete secret '+name+'?')) return; try{ await api('POST','/api/secret-unset',{service:CUR,env,name}); }catch(e){ toast(e.message); return; } load(); }
+
+function applyFocus(){
+  if(!FOCUS || focusDone) return;
+  const key = FOCUS.kind+'|'+FOCUS.service+'|'+FOCUS.env+'|'+(FOCUS.kind==='approval'?'':FOCUS.detail);
+  const el = document.querySelector('.item[data-f="'+key.replace(/"/g,'')+'"]');
+  if(!el) return;
+  el.style.boxShadow='0 0 0 2px var(--accent)'; el.style.borderRadius='8px'; el.style.padding='10px 8px';
+  el.scrollIntoView({block:'center'}); const i=el.querySelector('input,textarea'); if(i) i.focus();
+  focusDone=true;
+}
+// SSH servers: Users / Activity / Approvals. APIs: Secrets / Access & domains / Activity / Approvals.
+function tabsFor(s){ return s&&s.kind==='ssh' ? ['users','activity','approvals'] : ['secrets','access','activity','approvals']; }
+function renderTab(){
+  const s=svc(CUR), allowed=tabsFor(s);
+  if(!allowed.includes(TABNAME)) TABNAME=allowed[0];
+  document.querySelectorAll('.tb').forEach(b=>{ b.style.display=allowed.includes(b.dataset.t)?'':'none'; b.classList.toggle('on',b.dataset.t===TABNAME); });
+  ['users','secrets','access','activity','approvals'].forEach(t=>document.getElementById('p-'+t).style.display = t===TABNAME?'':'none');
+  if(TABNAME==='users') renderUsers();
+  if(TABNAME==='secrets') renderSecrets();
+  if(TABNAME==='access') renderAccess();
+  if(TABNAME==='activity') renderActivity();
+  if(TABNAME==='approvals') renderApprovals();
+}
+function tab(n){ TABNAME=n; document.querySelectorAll('.tb').forEach(b=>b.classList.toggle('on',b.dataset.t===n)); renderTab(); }
+
+const EYE='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+const EYEOFF='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18M10.6 10.7a3 3 0 0 0 4.2 4.2M9.9 5.1A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a16 16 0 0 1-3 3.6M6 6.5A16 16 0 0 0 2 12s3.5 7 10 7a9.6 9.6 0 0 0 3.5-.6"/></svg>';
+const XMARK='<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>';
+const EXTRA={}, REVEALED={};
+function secAgg(s){ const map={}; const names=new Set(); s.envs.forEach(e=>e.secrets.forEach(sec=>{ names.add(sec.name); (map[sec.name]=map[sec.name]||{})[e.name]={set:true,disabled:sec.disabled}; })); (EXTRA[s.name]||[]).forEach(n=>names.add(n)); return {names:[...names].sort(),map}; }
+function renderSecrets(){
+  const s=svc(CUR), el=document.getElementById('p-secrets'); if(!s){ el.innerHTML=''; return; }
+  const {names,map}=secAgg(s);
+  const cell=(name,ev)=>{ const st=map[name]&&map[name][ev]; const set=st&&st.set; const rk=CUR+'|'+ev+'|'+name; const rev=(rk in REVEALED); const id='sv-'+niId(name,ev,'v');
+    return `<td><div class="scell"><input id="${id}" class="cellin" type="${rev?'text':'password'}" value="${rev?esc(REVEALED[rk]):''}" placeholder="${rev?'':(set?'••••••':'—')}" title="${set?'edit to rotate, clear to unset':'set a value'}" onkeydown="if(event.key==='Enter')this.blur()" onchange="saveCell('${esc(name)}','${ev}',this,${set?1:0})">${set?`${NOREVEAL.includes(name)?'':`<button class="eye" title="reveal / hide" onclick="revealCell('${esc(name)}','${ev}')">${rev?EYEOFF:EYE}</button>`}<button class="eye" title="clear this value" onclick="unsetCell('${esc(name)}','${ev}')">${XMARK}</button>`:''}</div></td>`;
+  };
+  const row=(name)=>{ const anyDis=ENVS.some(ev=>map[name]&&map[name][ev]&&map[name][ev].disabled);
+    return `<tr class="${anyDis?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${anyDis?'':'checked'} title="enable / disable" onchange="toggleSecret('${esc(name)}',this.checked)"></td><td style="width:23%"><input class="cellin mono" value="${esc(name)}" title="rename" onkeydown="if(event.key==='Enter')this.blur()" onchange="renameSecret('${esc(name)}',this.value)"></td>${ENVS.map(ev=>cell(name,ev)).join('')}<td style="width:34px;text-align:center"><button class="eye" title="delete this secret" onclick="deleteSecretRow('${esc(name)}')">${XMARK}</button></td></tr>`;
+  };
+  const addRow=`<tr><td></td><td><input class="cellin" placeholder="+ new secret name" onkeydown="if(event.key==='Enter')this.blur()" onchange="addName(this)"></td>${ENVS.map(()=>'<td></td>').join('')}<td></td></tr>`;
+  el.innerHTML=`<div class="card"><div class="mut" style="margin-bottom:10px">A row per secret, a value per environment. Type in a cell to set or rotate · clear a cell to unset that env · the eye reveals · untick to disable · the × deletes the whole secret · name the bottom row to add one.</div>
+    <div class="tscroll tall"><table style="min-width:680px"><thead><tr><th style="width:30px"></th><th>secret</th>${ENVS.map(e=>`<th>${e}</th>`).join('')}<th style="width:34px"></th></tr></thead><tbody>${names.map(row).join('')}${addRow}</tbody></table></div></div>`;
+}
+async function saveCell(name,env,input,wasSet){ const v=input.value; if(v===''){ if(wasSet) return unsetCell(name,env); return; } try{ await api('POST','/api/secret',{service:CUR,env,name,value:v}); }catch(e){ toast(e.message); return; } delete REVEALED[CUR+'|'+env+'|'+name]; toast(name+' set for '+env+' — value withheld'); load(); }
+async function revealCell(name,env){ const rk=CUR+'|'+env+'|'+name; if(rk in REVEALED){ delete REVEALED[rk]; renderSecrets(); return; } try{ const r=await api('GET','/api/reveal?service='+encodeURIComponent(CUR)+'&env='+env+'&name='+encodeURIComponent(name)); REVEALED[rk]=r.value; }catch(e){ toast('not set'); return; } renderSecrets(); }
+async function toggleSecret(name,enabled){ for(const ev of ENVS){ await api('POST','/api/secret-enabled',{service:CUR,env:ev,name,enabled}); } toast(name+(enabled?' enabled':' disabled')); load(); }
+function addName(input){ const n=input.value.trim(); if(!n)return; EXTRA[CUR]=EXTRA[CUR]||[]; if(!EXTRA[CUR].includes(n)) EXTRA[CUR].push(n); renderSecrets(); }
+async function renameSecret(oldName,newName){ newName=(newName||'').trim(); if(!newName||newName===oldName){ renderSecrets(); return; }
+  try{ await api('POST','/api/secret-rename',{service:CUR,old:oldName,new:newName}); }catch(e){ toast(e.message); load(); return; }
+  if(EXTRA[CUR]) EXTRA[CUR]=EXTRA[CUR].map(n=>n===oldName?newName:n); toast('renamed '+oldName+' → '+newName); load(); }
+async function unsetCell(name,env){ try{ await api('POST','/api/secret-unset',{service:CUR,env,name}); }catch(e){ toast(e.message); return; } delete REVEALED[CUR+'|'+env+'|'+name]; toast(name+' unset for '+env); load(); }
+async function deleteSecretRow(name){ try{ await api('POST','/api/secret-delete',{service:CUR,name}); }catch(e){ toast(e.message); return; } if(EXTRA[CUR]) EXTRA[CUR]=EXTRA[CUR].filter(n=>n!==name); Object.keys(REVEALED).forEach(k=>{ if(k.endsWith('|'+name)) delete REVEALED[k]; }); toast(name+' deleted'); load(); }
+async function removeHost(env,host){ try{ await api('POST','/api/remove-host',{service:CUR,env,host}); }catch(e){ toast(e.message); return; } toast('removed '+host); load(); }
+async function saveNeed(s,e,n,id){ const v=document.getElementById(id).value; if(!v)return; await api('POST','/api/secret',{service:s,env:e,name:n,value:v}); toast(n+' saved — the agent can retry'); load(); }
+async function allow(s,e,h){ await api('POST','/api/allow',{service:s,env:e,host:h}); toast('allowed '+h); load(); }
+
+function renderAccess(){
+  const s=svc(CUR), el=document.getElementById('p-access'); if(!s){ el.innerHTML=''; return; }
+  const sig=JSON.stringify(s); if(el._sig===sig) return; el._sig=sig;
+  const rows=s.envs.map(e=>{
+    const hosts=e.ssh?`<span class="hostchip mono" title="SSH target (pinned host key)">ssh ${esc(e.ssh)}</span>`:e.hosts.length?e.hosts.map(h=>`<span class="hostchip mono">${esc(h)}<button class="hx" title="remove host" onclick="removeHost('${e.name}','${esc(h)}')">${XMARK}</button></span>`).join(''):'<span class="mut">none allowed</span>';
+    const sel=accPicker(e.access, v=>setAccess(e.name,v).then(load));
+    return `<tr class="${e.disabled?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${e.disabled?'':'checked'} title="enable / disable this environment" onchange="toggleEnv('${e.name}',this.checked)"></td><td><b>${esc(e.name)}</b></td><td>${hosts}</td><td>${sel}</td>
+      <td><span style="display:inline-flex;gap:6px"><input id="h-${e.name}" placeholder="add host" style="width:120px"><button class="lt" onclick="addHost('${e.name}')">+</button></span></td></tr>`;
+  }).join('');
+  el.innerHTML=`<div class="card"><div class="mut" style="margin-bottom:10px">Tick to enable an environment. For each, which host the agent may reach and what it may do there.</div>
+    <div class="tscroll tall"><table style="min-width:600px"><thead><tr><th style="width:30px"></th><th>env</th><th>allowed hosts</th><th>agent access</th><th>allow a host</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+}
+async function toggleEnv(env,enabled){ await api('POST','/api/env-enabled',{service:CUR,env,enabled}); toast(env+(enabled?' enabled':' disabled')); load(); }
+async function setAccess(env,a){ await api('POST','/api/access',{service:CUR,env,access:a}); toast(env+' → '+a); }
+async function addHost(env){ const h=document.getElementById('h-'+env).value.trim(); if(!h)return; await api('POST','/api/allow',{service:CUR,env,host:h}); toast('allowed '+h); load(); }
+
+async function renderActivity(){
+  const el=document.getElementById('p-activity'), sv=svc(CUR);
+  const acts=await api('GET','/api/activity'+(CUR?'?service='+encodeURIComponent(CUR):'')); // this service only
+  const sig=CUR+'|'+JSON.stringify(acts); if(el._sig===sig) return; el._sig=sig; ACTS=acts; // unchanged → keep opened details
+  const det=a=>`<tr id="det-${a.id}" style="display:none"><td></td><td colspan="7"><div class="det mono" style="font-size:12px;white-space:pre-wrap;word-break:break-all;padding:6px 0"></div></td></tr>`;
+  if(sv && sv.kind==='ssh'){ // SSH: commands per user; no Postman / curl / re-run
+    const userOf=env=>{ const e=sv.envs.find(x=>x.name===env); return e&&e.ssh?e.ssh.split('@')[0]:env; };
+    const rows=ACTS.map(a=>`<tr><td class="mut">${a.id}</td><td>${a.success?'<span style="color:var(--ok)">✓</span>':'<span class="mut">·</span>'}</td><td>${esc(a.decision)}</td><td>${esc(userOf(a.env))}</td><td>${a.decision!=='allow'?'':(a.success||a.status)?esc(a.status):'<span style="color:var(--warn)">error</span>'}</td><td class="mono" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(a.code)}">${esc(a.code.replace(/^ssh(\(sudo\))?: /,(m,su)=>su?'sudo ':''))}</td><td class="mut" style="white-space:nowrap">${esc(new Date(a.at).toLocaleString())}</td>
+      <td style="white-space:nowrap"><button class="lt" onclick="viewAct(${a.id})">view</button> <button class="eye" title="delete from history" onclick="delAct(${a.id})">${XMARK}</button></td></tr>`+det(a)).join('');
+    el.innerHTML=`<div class="card"><div class="mut" style="margin:0 0 10px">Commands the agent ran on this server — secrets masked in output.</div>
+      <div class="tscroll tall"><table style="min-width:640px"><thead><tr><th>#</th><th></th><th>decision</th><th>user</th><th>exit</th><th>command</th><th>when</th><th></th></tr></thead><tbody>${rows||`<tr><td colspan="8" class="mut">no commands yet</td></tr>`}</tbody></table></div></div>`;
+    return; }
+  const rows=ACTS.map(a=>`<tr><td class="mut">${a.id}</td><td>${a.success?'<span style="color:var(--ok)">✓</span>':'<span class="mut">·</span>'}</td><td>${esc(a.decision)}</td><td>${esc(a.env)}</td><td class="mono">${esc(a.method)}</td><td>${a.status||''}</td><td class="mono">${esc(a.code)}</td>
+    <td style="white-space:nowrap"><button class="lt" onclick="runAct(${a.id})">run</button> <button class="lt" onclick="viewAct(${a.id})">view</button> <button class="lt" onclick="copyCurl(${a.id})">curl</button> <button class="eye" title="delete from history" onclick="delAct(${a.id})">${XMARK}</button></td></tr>`+det(a)).join('');
+  el.innerHTML=`<div class="card"><div class="row" style="margin:0 0 10px"><span class="mut">What the agent called — secrets masked. <b>run</b> re-fires it through the gate.</span><span style="flex:1"></span><button class="lt" ${ACTS.length?'':'disabled'} onclick="exportPostman()">Export Postman</button></div>
+    <div class="tscroll tall"><table style="min-width:640px"><thead><tr><th>#</th><th></th><th>decision</th><th>env</th><th>method</th><th>status</th><th>code</th><th></th></tr></thead><tbody>${rows||`<tr><td colspan="8" class="mut">no activity yet</td></tr>`}</tbody></table></div></div>`;
+}
+function viewAct(id){ const tr=document.getElementById('det-'+id); if(!tr)return; if(tr.style.display!=='none'){ tr.style.display='none'; return; }
+  const a=(ACTS||[]).find(x=>x.id===id); if(!a)return;
+  if(a.method==='SSH'){ tr.querySelector('.det').innerHTML=`<b>${esc(a.url.replace(/^ssh:\/\//,''))}</b>\n\n<b>command</b>\n${esc((a.req_body||a.code).replace(/^ssh(\(sudo\))?: /,(m,su)=>su?'sudo ':''))}\n\n<b>output${a.decision==='allow'?' (exit '+a.status+')':''}</b>\n${esc(a.resp_body||'(none)')}`; tr.style.display=''; return; }
+  const hdr=Object.entries(a.req_headers||{}).map(([k,v])=>k+': '+v).join('\n');
+  tr.querySelector('.det').innerHTML = `<b>${esc(a.method)}</b> ${esc(a.url)}\n\n`
+    + (hdr?`<b>request headers</b>\n${esc(hdr)}\n\n`:'')
+    + (a.req_body?`<b>request body</b>\n${esc(a.req_body)}\n\n`:'')
+    + `<b>response (${a.status||'—'})</b>\n${esc(a.resp_body||'(none)')}`;
+  tr.style.display='';
+}
+async function runAct(id){ try{ const r=await api('POST','/api/activity-run',{id}); toast('ran: '+r.decision+(r.status?' ('+r.status+')':'')); }catch(e){ toast(e.message); } load(); }
+async function delAct(id){ try{ await api('POST','/api/activity-delete',{id}); }catch(e){ toast(e.message); return; } toast('deleted #'+id); renderActivity(); }
+async function copyCurl(id){ const t=await api('GET','/api/export/curl?id='+id); try{ await navigator.clipboard.writeText(t); }catch(e){} toast('curl copied — secret shown as {{NAME}}'); }
+function exportPostman(){ fetch('/api/export/postman',{headers:H}).then(r=>r.blob()).then(b=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download='teapot.postman_collection.json'; a.click(); toast('exported — secrets as {{variables}}'); }); }
+
+function renderApprovals(){
+  const el=document.getElementById('p-approvals');
+  if(!STATE.pendings.length){ el.innerHTML=`<div class="card mut">No calls waiting. A gated (ask) call appears here for you to approve.</div>`; return; }
+  el.innerHTML=STATE.pendings.map(p=>`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent wants to call</div>
+    <div class="mono" style="margin-bottom:12px">${esc(p.method)} ${esc(p.host)} — ${esc(p.service)} / ${esc(p.env)} <span class="mut">(${esc(p.code)})</span></div>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      <button class="go" onclick="approve(${p.id},'once')">Allow once</button>
+      <button class="lt" onclick="approve(${p.id},'session')">This session</button>
+      <button class="lt" onclick="approve(${p.id},'always')">Always</button>
+      <span style="display:inline-flex;gap:5px;align-items:center"><button class="lt" onclick="approveFor(${p.id})">Allow for</button><input id="mins-${p.id}" type="number" value="30" min="1" style="width:58px">min</span>
+      <span style="flex:1"></span>
+      <button class="lt" onclick="deny(${p.id})">Deny</button>
+    </div></div>`).join('');
+}
+async function approve(id,scope){ await api('POST','/api/approve',{id,scope:scope||'once'}); toast('approved ('+(scope||'once')+') — the agent can retry'); load(); }
+async function approveFor(id){ const m=parseInt((document.getElementById('mins-'+id)||{}).value,10)||30; await api('POST','/api/approve',{id,scope:'duration',minutes:m}); toast('approved for '+m+' min'); load(); }
+async function deny(id){ await api('POST','/api/deny',{id}); toast('denied'); load(); }
+
+load();
+setInterval(load, 3000);
+</script>
+</body>
+</html>
