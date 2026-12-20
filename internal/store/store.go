@@ -60,6 +60,14 @@ type Memory struct {
 	disabledSc map[string]bool // keyed service\x00env\x00name
 	alwaysOK   map[string]bool // persisted "always" approvals, keyed service\x00env\x00code
 	globalEnvs []GlobalEnv     // nil = DefaultGlobalEnvs
+	refresh    func()          // File: reload from disk if another process changed it
+}
+
+// sync runs before every read so a File-backed store sees other processes' writes.
+func (m *Memory) sync() {
+	if m.refresh != nil {
+		m.refresh()
+	}
 }
 
 // NewMemory returns an empty in-memory store.
@@ -81,6 +89,7 @@ func (m *Memory) SetSecretDisabled(service, env, name string, disabled bool) err
 }
 
 func (m *Memory) IsSecretDisabled(service, env, name string) bool {
+	m.sync()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.disabledSc[secKey(service, env, name)]
@@ -98,6 +107,7 @@ func (m *Memory) UpsertService(name string) (*Service, error) {
 }
 
 func (m *Memory) GetService(name string) (*Service, bool) {
+	m.sync()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	s, ok := m.services[name]
@@ -108,6 +118,7 @@ func (m *Memory) GetService(name string) (*Service, bool) {
 }
 
 func (m *Memory) ListServices() []*Service {
+	m.sync()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]*Service, 0, len(m.services))
@@ -160,6 +171,7 @@ func (m *Memory) SetServiceEnvironment(service, environment string) error {
 }
 
 func (m *Memory) GlobalEnvs() []GlobalEnv {
+	m.sync()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	src := m.globalEnvs
@@ -259,12 +271,14 @@ func (m *Memory) SetAlwaysApproved(key string, on bool) error {
 }
 
 func (m *Memory) IsAlwaysApproved(key string) bool {
+	m.sync()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	return m.alwaysOK[key]
 }
 
 func (m *Memory) GetEnv(service, env string) (Env, bool) {
+	m.sync()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	s, ok := m.services[service]
@@ -290,6 +304,7 @@ func (m *Memory) AppendActivity(a Activity) (int64, error) {
 }
 
 func (m *Memory) GetActivity(id int64) (Activity, bool) {
+	m.sync()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, a := range m.acts {
@@ -301,6 +316,7 @@ func (m *Memory) GetActivity(id int64) (Activity, bool) {
 }
 
 func (m *Memory) ListActivity(f ActivityFilter) []Activity {
+	m.sync()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	out := make([]Activity, 0)
@@ -324,6 +340,7 @@ func (m *Memory) ListActivity(f ActivityFilter) []Activity {
 }
 
 func (m *Memory) LatestSuccess(code string) (Activity, bool) {
+	m.sync()
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for i := len(m.acts) - 1; i >= 0; i-- {

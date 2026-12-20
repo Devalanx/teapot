@@ -24,8 +24,7 @@ func (e *Engine) recordPending(r CallRequest, host string) int64 {
 	e.pendMu.Lock()
 	for _, p := range e.pendings {
 		if p.Service == r.Service && p.Env == r.Env && p.Code == r.Code {
-			e.pendMu.Unlock()
-			e.notifyApproval(r)
+			e.pendMu.Unlock() // already shown to the user: don't bring the window up again
 			return p.ID
 		}
 	}

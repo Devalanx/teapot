@@ -131,3 +131,33 @@ func indexOf(h, n []byte) int {
 	}
 	return -1
 }
+
+// Two processes share one vault file: secrets set in one are visible to the other
+// and never erased by the other's later save.
+func TestVaultTwoProcesses(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vault.bin")
+	a, err := Open(FilePersister{Path: path}, "pw", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := Open(FilePersister{Path: path}, "pw", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Set("kittu", "root", "SSH_PASSWORD", "from-a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Set("web", "deploy", "SSH_PASSWORD", "from-b"); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := b.Get("kittu", "root", "SSH_PASSWORD"); !ok || v != "from-a" {
+		t.Fatalf("b must see a's secret: %q %v", v, ok)
+	}
+	if v, ok := a.Get("web", "deploy", "SSH_PASSWORD"); !ok || v != "from-b" {
+		t.Fatalf("a must see b's secret: %q %v", v, ok)
+	}
+	c, _ := Open(FilePersister{Path: path}, "pw", nil)
+	if !c.Has("kittu", "root", "SSH_PASSWORD") || !c.Has("web", "deploy", "SSH_PASSWORD") {
+		t.Fatal("a secret was clobbered on disk")
+	}
+}

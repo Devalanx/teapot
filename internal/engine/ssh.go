@@ -563,17 +563,8 @@ func (e *Engine) resolveSSHTarget(r *SSHRequest) error {
 			}
 		}
 		r.Service = alias
-	findService:
-		for _, s := range e.store.ListServices() {
-			for _, en := range s.Envs {
-				if en.SSH == nil {
-					continue
-				}
-				if _, h, p := splitTarget(en.SSH.Addr); strings.EqualFold(h, host) && (port == "" || port == p) {
-					r.Service = s.Name
-					break findService
-				}
-			}
+		if svc := e.findSSHService(host, port); svc != "" {
+			r.Service = svc
 		}
 	}
 	if r.Env != "" {
@@ -933,4 +924,61 @@ func (e *Engine) PinnedMatches(service, addr, hostKey string) bool {
 		}
 	}
 	return false
+}
+
+// findSSHService finds the server a host refers to: by name first, then — so an
+// IP finds a server saved under its hostname (or the other way round) — by the
+// addresses both resolve to.
+func (e *Engine) findSSHService(host, port string) string {
+	type cand struct{ svc, host, port string }
+	var cs []cand
+	for _, s := range e.store.ListServices() {
+		for _, en := range s.Envs {
+			if en.SSH == nil {
+				continue
+			}
+			_, h, p := splitTarget(en.SSH.Addr)
+			if strings.EqualFold(h, host) && (port == "" || port == p) {
+				return s.Name
+			}
+			cs = append(cs, cand{s.Name, h, p})
+		}
+	}
+	want := resolveIPs(host)
+	if len(want) == 0 {
+		return ""
+	}
+	for _, c := range cs {
+		if port != "" && port != c.port {
+			continue
+		}
+		for ip := range resolveIPs(c.host) {
+			if want[ip] {
+				return c.svc
+			}
+		}
+	}
+	return ""
+}
+
+// resolveIPs returns host's addresses (an IP resolves to itself). Bounded by a
+// short timeout so an unreachable resolver never stalls a call.
+func resolveIPs(host string) map[string]bool {
+	out := map[string]bool{}
+	if ip := net.ParseIP(host); ip != nil {
+		out[ip.String()] = true
+		return out
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	addrs, err := net.DefaultResolver.LookupHost(ctx, host)
+	if err != nil {
+		return out
+	}
+	for _, a := range addrs {
+		if ip := net.ParseIP(a); ip != nil {
+			out[ip.String()] = true
+		}
+	}
+	return out
 }

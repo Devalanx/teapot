@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"os"
 	"sync"
+	"syscall"
+	"time"
 )
 
 // snapshot is the serializable form of the whole store.
@@ -56,132 +58,165 @@ func (m *Memory) restore(s snapshot) {
 	m.globalEnvs = s.GlobalEnvs
 }
 
-// File is a JSON-file-backed Store: an in-memory Memory persisted to disk after
-// every mutation. Zero dependencies; a drop-in for the SQLite implementation later.
+// File is a JSON-file-backed Store: an in-memory Memory persisted to disk.
+//
+// Several Teapot processes (one per agent session, plus the desktop app) share
+// the same file. So every read first reloads the file if another process changed
+// it, and every write is read-modify-write under an exclusive file lock with an
+// atomic rename — no process can overwrite another's changes with a stale copy.
+// ponytail: whole-file reload; fine for the small store, SQLite if it grows.
 type File struct {
 	*Memory
-	path string
-	wmu  sync.Mutex // serializes disk writes
+	path  string
+	wmu   sync.Mutex // serializes this process's writers
+	smu   sync.Mutex // guards the stamp
+	stamp fileStamp  // what we last loaded or wrote
+}
+
+type fileStamp struct {
+	mod  time.Time
+	size int64
 }
 
 // OpenFile loads the store at path (an absent file starts empty).
 func OpenFile(path string) (*File, error) {
-	m := NewMemory()
-	b, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
+	f := &File{Memory: NewMemory(), path: path}
+	if err := f.reload(true); err != nil {
 		return nil, err
+	}
+	f.Memory.refresh = func() { _ = f.reload(false) }
+	return f, nil
+}
+
+// reload re-reads the file when it changed on disk since we last saw it.
+func (f *File) reload(force bool) error {
+	st, err := os.Stat(f.path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	cur := fileStamp{st.ModTime(), st.Size()}
+	f.smu.Lock()
+	same := !force && cur == f.stamp
+	f.smu.Unlock()
+	if same {
+		return nil
+	}
+	b, err := os.ReadFile(f.path)
+	if err != nil {
+		return err
 	}
 	if len(b) > 0 {
 		var s snapshot
 		if err := json.Unmarshal(b, &s); err != nil {
-			return nil, err
+			return err
 		}
-		m.restore(s)
+		f.Memory.restore(s)
 	}
-	return &File{Memory: m, path: path}, nil
+	f.smu.Lock()
+	f.stamp = cur
+	f.smu.Unlock()
+	return nil
 }
 
-func (f *File) persist() error {
+// mutate applies fn to the latest on-disk state and saves it, holding an
+// exclusive lock across processes for the whole read-modify-write.
+func (f *File) mutate(fn func() error) error {
 	f.wmu.Lock()
 	defer f.wmu.Unlock()
+	unlock, err := lockFile(f.path + ".lock")
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err := f.reload(false); err != nil {
+		return err
+	}
+	if err := fn(); err != nil {
+		return err
+	}
+	return f.persist()
+}
+
+// persist writes atomically (temp file + rename) and records the new stamp.
+// Caller holds the locks.
+func (f *File) persist() error {
 	b, err := json.MarshalIndent(f.Memory.snapshot(), "", "  ")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(f.path, b, 0o600)
+	tmp := f.path + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, f.path); err != nil {
+		return err
+	}
+	if st, err := os.Stat(f.path); err == nil {
+		f.smu.Lock()
+		f.stamp = fileStamp{st.ModTime(), st.Size()}
+		f.smu.Unlock()
+	}
+	return nil
 }
 
-func (f *File) UpsertService(name string) (*Service, error) {
-	s, err := f.Memory.UpsertService(name)
-	if err == nil {
-		err = f.persist()
+// lockFile takes an exclusive advisory lock (flock) on path.
+func lockFile(path string) (func(), error) {
+	lf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
 	}
-	return s, err
+	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
+		lf.Close()
+		return nil, err
+	}
+	return func() { _ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN); lf.Close() }, nil
+}
+
+func (f *File) UpsertService(name string) (svc *Service, err error) {
+	err = f.mutate(func() error { svc, err = f.Memory.UpsertService(name); return err })
+	return svc, err
+}
+
+func (f *File) AppendActivity(a Activity) (id int64, err error) {
+	err = f.mutate(func() error { id, err = f.Memory.AppendActivity(a); return err })
+	return id, err
 }
 
 func (f *File) SetServiceAuth(service string, auth *Injection) error {
-	if err := f.Memory.SetServiceAuth(service, auth); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.SetServiceAuth(service, auth) })
 }
-
 func (f *File) SetServiceAuthFlow(service string, flow *AuthFlow) error {
-	if err := f.Memory.SetServiceAuthFlow(service, flow); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.SetServiceAuthFlow(service, flow) })
 }
-
 func (f *File) DeleteService(name string) error {
-	if err := f.Memory.DeleteService(name); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.DeleteService(name) })
 }
-
 func (f *File) DeleteActivity(id int64) error {
-	if err := f.Memory.DeleteActivity(id); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.DeleteActivity(id) })
 }
-
 func (f *File) SetAlwaysApproved(key string, on bool) error {
-	if err := f.Memory.SetAlwaysApproved(key, on); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.SetAlwaysApproved(key, on) })
 }
-
 func (f *File) SetSecretDisabled(service, env, name string, disabled bool) error {
-	if err := f.Memory.SetSecretDisabled(service, env, name, disabled); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.SetSecretDisabled(service, env, name, disabled) })
 }
-
 func (f *File) DeleteEnv(service, env string) error {
-	if err := f.Memory.DeleteEnv(service, env); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.DeleteEnv(service, env) })
 }
-
 func (f *File) SetServiceEnvironment(service, environment string) error {
-	if err := f.Memory.SetServiceEnvironment(service, environment); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.SetServiceEnvironment(service, environment) })
 }
-
 func (f *File) MoveAlwaysApproved(service, oldEnv, newEnv string) error {
-	if err := f.Memory.MoveAlwaysApproved(service, oldEnv, newEnv); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.MoveAlwaysApproved(service, oldEnv, newEnv) })
 }
-
 func (f *File) SetGlobalEnvs(envs []GlobalEnv) error {
-	if err := f.Memory.SetGlobalEnvs(envs); err != nil {
-		return err
-	}
-	return f.persist()
+	return f.mutate(func() error { return f.Memory.SetGlobalEnvs(envs) })
 }
-
 func (f *File) UpsertEnv(service string, env Env) error {
-	if err := f.Memory.UpsertEnv(service, env); err != nil {
-		return err
-	}
-	return f.persist()
-}
-
-func (f *File) AppendActivity(a Activity) (int64, error) {
-	id, err := f.Memory.AppendActivity(a)
-	if err == nil {
-		err = f.persist()
-	}
-	return id, err
+	return f.mutate(func() error { return f.Memory.UpsertEnv(service, env) })
 }
 
 var _ Store = (*File)(nil)

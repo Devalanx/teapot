@@ -887,3 +887,33 @@ func TestEnvEditDecodesFrom(t *testing.T) {
 		t.Fatalf("decoded: %+v", rows[0])
 	}
 }
+
+// The window is brought up once per question: a retrying agent (same server, any
+// command) and a still-waiting approval must not pop it again.
+func TestWindowOpensOncePerQuestion(t *testing.T) {
+	e := newEngine(t)
+	opened := 0
+	e.onNeed = func(Need) { opened++ }
+	for _, cmd := range []string{"uptime", "uptime", "df -h"} {
+		e.SSHExec(context.Background(), SSHRequest{Host: "root@203.0.113.7", Command: cmd})
+	}
+	if opened != 1 || len(e.Needs()) != 1 {
+		t.Fatalf("setup for one server: opened %d times, %d forms", opened, len(e.Needs()))
+	}
+	srv := sshtest.New(t, "pw", nil)
+	e.SetupSSH(SSHSetup{Service: "web", Addr: srv.Addr, User: "root", HostKey: srv.HostKey, Password: "pw", Access: "ask"})
+	opened = 0
+	for i := 0; i < 3; i++ {
+		e.SSHExec(context.Background(), SSHRequest{Service: "web", Command: "rm -f /tmp/x"})
+	}
+	if opened != 1 {
+		t.Fatalf("approval for one command opened the window %d times", opened)
+	}
+	// normal work never opens it
+	opened = 0
+	e.SetAccess("web", "root", policy.Full)
+	e.SSHExec(context.Background(), SSHRequest{Service: "web", Command: "uptime"})
+	if opened != 0 {
+		t.Fatal("a call that needs nothing from the user must not open the window")
+	}
+}

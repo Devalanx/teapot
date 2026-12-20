@@ -130,10 +130,12 @@ func (e *Engine) DismissNeed(n Need) {
 
 // recordNeed stores a pending setup need (deduped) and notifies the front end.
 func (e *Engine) recordNeed(n Need) {
+	// Same question (ignoring which command asked it) = one form, and the window
+	// is only brought up the first time — a retrying agent must not keep popping it.
 	e.needMu.Lock()
 	dup := false
 	for _, x := range e.needs {
-		if x == n {
+		if x.Kind == n.Kind && x.Service == n.Service && x.Env == n.Env && x.Host == n.Host && x.Secret == n.Secret {
 			dup = true
 			break
 		}
@@ -142,7 +144,7 @@ func (e *Engine) recordNeed(n Need) {
 		e.needs = append(e.needs, n)
 	}
 	e.needMu.Unlock()
-	if e.onNeed != nil {
+	if !dup && e.onNeed != nil {
 		e.onNeed(n)
 	}
 }

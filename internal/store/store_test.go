@@ -84,3 +84,39 @@ func TestLatestSuccessIgnoresFailuresOnly(t *testing.T) {
 		t.Fatal("a code with only failures has no canonical definition")
 	}
 }
+
+// Two Teapot processes share one store file: neither may wipe the other's changes,
+// and each sees the other's writes.
+func TestFileTwoProcessesDontClobber(t *testing.T) {
+	path := t.TempDir() + "/store.json"
+	a, err := OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.UpsertService("kittu"); err != nil {
+		t.Fatal(err)
+	}
+	a.UpsertEnv("kittu", Env{Name: "root", SSH: &SSHEndpoint{Addr: "100.65.9.26:22", User: "root", HostKey: "k"}})
+	if _, err := b.UpsertService("other"); err != nil { // b's in-memory copy predates kittu
+		t.Fatal(err)
+	}
+	if _, ok := b.GetService("kittu"); !ok {
+		t.Fatal("b must see a's server")
+	}
+	if _, ok := a.GetService("other"); !ok {
+		t.Fatal("a must see b's server")
+	}
+	c, _ := OpenFile(path) // a fresh process sees both
+	if _, ok := c.GetEnv("kittu", "root"); !ok {
+		t.Fatal("kittu was clobbered on disk")
+	}
+	ia, _ := a.AppendActivity(Activity{Code: "x"})
+	ib, _ := b.AppendActivity(Activity{Code: "y"})
+	if ia == ib {
+		t.Fatalf("activity ids collide across processes: %d", ia)
+	}
+}
