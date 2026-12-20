@@ -23,17 +23,33 @@ function urlArg(argv) {
 
 // Single instance: a second launch (the daemon re-opening us for a new need) is
 // routed to the running one via 'second-instance' below, not a new window.
-if (!app.requestSingleInstanceLock()) {
-  app.quit()
+// The URL travels as additionalData: Chromium may drop unknown switches such as
+// --url from the argv it hands the running instance.
+const gotLock = app.requestSingleInstanceLock({ url: urlArg(process.argv) || process.env.TEAPOT_URL || '' })
+if (!gotLock) {
+  app.quit() // the running window takes over; this copy never draws one (see whenReady)
 } else {
-  app.on('second-instance', (_e, argv) => {
-    const u = urlArg(argv)
+  app.on('second-instance', (_e, argv, _cwd, data) => {
+    const u = (data && data.url) || urlArg(argv)
     if (!win) return
     if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
+    // Same Teapot already on screen: just come to the front — the page refreshes
+    // itself, and reloading would wipe a form the user is filling in. Only switch
+    // when a different Teapot (another agent session) needs the user.
+    if (u && sameConsole(win.webContents.getURL(), u)) return
     if (u) win.loadURL(u) // jump to the blocked item (URL carries &focus=…)
   })
+}
+
+// sameConsole: same origin and same session token (the part of the fragment
+// before the first '&'), ignoring the "&focus=…" hint.
+function sameConsole(a, b) {
+  try {
+    const x = new URL(a), y = new URL(b)
+    return x.origin === y.origin && x.hash.split('&')[0] === y.hash.split('&')[0]
+  } catch { return false }
 }
 
 // Dev aid: TEAPOT_SHOT=<file> → after the console loads, capture the window to that
@@ -100,6 +116,7 @@ function startDaemon(passphrase) {
 }
 
 app.whenReady().then(async () => {
+  if (!gotLock) return // a second launch only hands its URL to the running window
   createWindow()
 
   // Attached mode: a daemon is already up, just load its console.

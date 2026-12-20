@@ -57,7 +57,7 @@ func NewServer(eng *engine.Engine) *msdk.Server {
 			}
 			for _, env := range store.EnvNames(s) {
 				ev, ok := s.Envs[env]
-				if !ok {
+				if !ok || (si.Kind == engine.KindSSH && ev.SSH == nil) { // an SSH server lists its users only
 					continue
 				}
 				ei := envInfo{

@@ -9,6 +9,7 @@
 package vault
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/pbkdf2"
@@ -57,6 +58,8 @@ type Vault struct {
 	persist Persister
 	red     Registrar
 	secrets map[string]record // keyed by vkey(service,env,name)
+	pass    string            // to re-derive the key if the vault file is replaced
+	last    []byte            // blob last loaded or saved — reload when the file differs
 }
 
 // ErrLocked is returned when the passphrase does not decrypt the existing vault.
@@ -73,7 +76,7 @@ func Open(persist Persister, passphrase string, red Registrar) (*Vault, error) {
 	if err != nil {
 		return nil, fmt.Errorf("vault: load: %w", err)
 	}
-	v := &Vault{persist: persist, red: red, secrets: map[string]record{}}
+	v := &Vault{persist: persist, red: red, secrets: map[string]record{}, pass: passphrase}
 
 	if len(blob) == 0 {
 		v.salt = make([]byte, saltLen)
@@ -89,34 +92,74 @@ func Open(persist Persister, passphrase string, red Registrar) (*Vault, error) {
 		return v, nil
 	}
 
-	if len(blob) < minHeader {
-		return nil, ErrLocked
-	}
-	v.salt = blob[:saltLen]
-	nonce := blob[saltLen : saltLen+nonceLen]
-	ct := blob[saltLen+nonceLen:]
-	if v.key, err = deriveKey(passphrase, v.salt); err != nil {
+	if err := v.load(blob); err != nil {
 		return nil, err
+	}
+	return v, nil
+}
+
+// load decrypts blob into the in-memory set (replacing it) and registers every
+// value with the redactor. Caller holds v.mu (or is Open).
+func (v *Vault) load(blob []byte) error {
+	if len(blob) < minHeader {
+		return ErrLocked
+	}
+	salt := blob[:saltLen]
+	if v.key == nil || !bytes.Equal(salt, v.salt) {
+		k, err := deriveKey(v.pass, salt)
+		if err != nil {
+			return err
+		}
+		v.key, v.salt = k, append([]byte(nil), salt...)
 	}
 	gcm, err := newGCM(v.key)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	plain, err := gcm.Open(nil, nonce, ct, nil)
+	plain, err := gcm.Open(nil, blob[saltLen:saltLen+nonceLen], blob[saltLen+nonceLen:], nil)
 	if err != nil {
-		return nil, ErrLocked
+		return ErrLocked
 	}
 	var recs []record
 	if err := json.Unmarshal(plain, &recs); err != nil {
-		return nil, ErrLocked
+		return ErrLocked
 	}
+	secrets := make(map[string]record, len(recs))
 	for _, r := range recs {
-		v.secrets[vkey(r.Service, r.Env, r.Name)] = r
+		secrets[vkey(r.Service, r.Env, r.Name)] = r
 		if v.red != nil {
 			v.red.Add(r.Value)
 		}
 	}
-	return v, nil
+	v.secrets, v.last = secrets, append([]byte(nil), blob...)
+	return nil
+}
+
+// refresh reloads when another process changed the vault file. Caller holds v.mu.
+// ponytail: reads the small vault file on each access; cache by mtime if it grows.
+func (v *Vault) refresh() {
+	blob, err := v.persist.Load()
+	if err != nil || len(blob) == 0 || bytes.Equal(blob, v.last) {
+		return
+	}
+	_ = v.load(blob) // a vault we can't open (other passphrase) is left alone
+}
+
+// Locker is implemented by persisters that can lock across processes.
+type Locker interface{ Lock() (func(), error) }
+
+// write runs fn on the latest vault under the cross-process lock, then saves.
+func (v *Vault) write(fn func()) error {
+	if l, ok := v.persist.(Locker); ok {
+		unlock, err := l.Lock()
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
+	v.refresh()
+	fn()
+	return v.flush()
 }
 
 // Set stores (or overwrites) a secret and persists. The value is registered with
@@ -130,26 +173,27 @@ func (v *Vault) Set(service, env, name, value string) error {
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	v.secrets[vkey(service, env, name)] = record{service, env, name, value}
-	if v.red != nil {
+	if v.red != nil { // register before anything can emit it
 		v.red.Add(value)
 	}
-	return v.flush()
+	return v.write(func() { v.secrets[vkey(service, env, name)] = record{service, env, name, value} })
 }
 
 // Get returns a secret value for injection. Internal to the engine — never exposed
 // on a front end. ok is false when unset.
 func (v *Vault) Get(service, env, name string) (string, bool) {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
+	v.mu.Lock() // refresh may replace the set
+	defer v.mu.Unlock()
+	v.refresh()
 	r, ok := v.secrets[vkey(service, env, name)]
 	return r.Value, ok
 }
 
 // Has reports whether a secret is set, without touching its value.
 func (v *Vault) Has(service, env, name string) bool {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
+	v.mu.Lock() // refresh may replace the set
+	defer v.mu.Unlock()
+	v.refresh()
 	_, ok := v.secrets[vkey(service, env, name)]
 	return ok
 }
@@ -158,15 +202,15 @@ func (v *Vault) Has(service, env, name string) bool {
 func (v *Vault) Delete(service, env, name string) error {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	delete(v.secrets, vkey(service, env, name))
-	return v.flush()
+	return v.write(func() { delete(v.secrets, vkey(service, env, name)) })
 }
 
 // Names lists the secret names set for one service+env (for the grid). Never
 // returns values. Sorted.
 func (v *Vault) Names(service, env string) []string {
-	v.mu.RLock()
-	defer v.mu.RUnlock()
+	v.mu.Lock() // refresh may replace the set
+	defer v.mu.Unlock()
+	v.refresh()
 	var out []string
 	for _, r := range v.secrets {
 		if r.Service == service && r.Env == env {
@@ -201,7 +245,11 @@ func (v *Vault) flush() error {
 	blob = append(blob, v.salt...)
 	blob = append(blob, nonce...)
 	blob = append(blob, ct...)
-	return v.persist.Save(blob)
+	if err := v.persist.Save(blob); err != nil {
+		return err
+	}
+	v.last = blob
+	return nil
 }
 
 func deriveKey(passphrase string, salt []byte) ([]byte, error) {
