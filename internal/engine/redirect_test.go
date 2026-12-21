@@ -109,3 +109,23 @@ func TestTokenRefreshRechecksAllowlist(t *testing.T) {
 		t.Fatalf("credentials were re-sent to a removed host (res=%+v err=%v)", res, err)
 	}
 }
+
+// Basic auth with no username sends the secret as the username (curl -u TOKEN:).
+func TestBasicTokenAsUsername(t *testing.T) {
+	var got string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		u, p, _ := r.BasicAuth()
+		got = u + "|" + p
+	}))
+	defer srv.Close()
+	e := newEngine(t)
+	_ = e.SetEnv("sonar", "default", []string{"127.0.0.1"}, policy.Guarded)
+	_ = e.SetSecret("sonar", "default", "SONAR_TOKEN", "squ_abcdef123456")
+	if err := e.SetAuth("sonar", "basic", "", "SONAR_TOKEN"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.Call(context.Background(), CallRequest{Code: "sonar.ping", Service: "sonar", Env: "default", Method: "GET", URL: srv.URL})
+	if err != nil || got != "squ_abcdef123456|" {
+		t.Fatalf("got %q err=%v res=%+v", got, err, res)
+	}
+}
