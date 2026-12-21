@@ -50,6 +50,9 @@ type Need struct {
 	Secret  string `json:"secret,omitempty"`
 	Host    string `json:"host,omitempty"`
 	Code    string `json:"code,omitempty"`
+	// Secrets: for a host need, the secrets this call would send to that host,
+	// so the human sees exactly what "allow" lets out.
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 // Engine ties the collaborators together.
@@ -505,7 +508,11 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 	usesSecret := len(r.Injections) > 0 || (!r.IsAuth && svc != nil && svc.Flow != nil)
 	if (env.Access != policy.Open && env.Access != policy.Full) || usesSecret {
 		if len(env.Hosts) == 0 {
-			e.recordNeed(Need{Kind: "host", Service: r.Service, Env: r.Env, Host: host, Code: r.Code})
+			var sent []string
+			for _, in := range r.Injections {
+				sent = append(sent, in.Secret)
+			}
+			e.recordNeed(Need{Kind: "host", Service: r.Service, Env: r.Env, Host: host, Code: r.Code, Secrets: sent})
 			return e.deny(r, fmt.Sprintf("no allowed host configured for %s/%s — allow %q in Teapot, then retry", r.Service, r.Env, host)), nil
 		}
 		if _, ok := guard.HostAllowed(r.URL, env.Hosts); !ok {
@@ -520,8 +527,9 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 	case policy.Deny:
 		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the environment's access level forbids this call"}, false), nil
 	case policy.AskHuman:
-		if !e.consumeApproval(r.Service, r.Env, r.Code) {
-			pid := e.recordPending(r, host)
+		key := httpApprovalCode(r)
+		if !e.consumeApproval(r.Service, r.Env, key) {
+			pid := e.recordPending(r, host, key)
 			return e.logged(r, host, &CallResult{Decision: "ask", Host: host, PendingID: pid,
 				Message: "approval needed — approve it in Teapot, then retry"}, false), nil
 		}
@@ -620,6 +628,16 @@ func (e *Engine) ensureToken(ctx context.Context, service, env string, flow *sto
 	if !ok {
 		return fmt.Errorf("no successful auth call recorded for code %q", flow.Code)
 	}
+	// The allowlist is checked now, not only when the auth call was first captured:
+	// a host the human has since removed must never receive the credentials again.
+	en, ok := e.store.GetEnv(service, env)
+	if !ok {
+		return fmt.Errorf("environment %q not found for service %q", env, service)
+	}
+	if _, allowed := guard.HostAllowed(act.URL, en.Hosts); !allowed || len(en.Hosts) == 0 {
+		host, _ := guard.HostAllowed(act.URL, nil)
+		return fmt.Errorf("auth endpoint host %q is no longer allowed for %s/%s — allow it again in Teapot to refresh the token", host, service, env)
+	}
 	out := httpexec.Request{Method: act.Method, URL: act.URL, Body: act.ReqBody, Headers: map[string]string{}}
 	for k, v := range act.ReqHeaders {
 		out.Headers[k] = v
@@ -696,8 +714,21 @@ func fieldOr(v, def string) string {
 }
 
 // inject resolves each secret by name for this service+env and places it.
+// sshOnly: SSH login credentials never leave through HTTP (a user approving "allow
+// this host" can't tell which secret would ride along).
+func sshOnly(name string) bool {
+	switch name {
+	case SSHKeyName, SSHKeyPassName, SSHPasswordName, SudoPasswordName:
+		return true
+	}
+	return false
+}
+
 func (e *Engine) inject(out *httpexec.Request, service, env string, injs []store.Injection) error {
 	for _, in := range injs {
+		if sshOnly(in.Secret) {
+			return fmt.Errorf("secret %q is an SSH login credential — it is only ever used to log in over SSH, never sent in an HTTP call", in.Secret)
+		}
 		val, ok := e.vault.Get(service, env, in.Secret)
 		if !ok {
 			return fmt.Errorf("secret %q is not set for %s/%s", in.Secret, service, env)

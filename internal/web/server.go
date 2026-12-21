@@ -4,18 +4,24 @@
 // fills the value into the same live engine, and the agent retries.
 //
 // Security: bound to loopback only, and every /api call requires a per-session
-// token (delivered to the page in the URL fragment, sent back as a header). The
-// page shell itself is static; all data flows through the token-gated API.
+// token sent as a header. The token never appears in a URL: launch URLs carry a
+// one-time code (2-minute life) that the page trades for the token on load, so a
+// URL that leaks into a log or the process list is worthless. There is no endpoint
+// that returns a secret value.
 package web
 
 import (
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/elitesoft/teapot/internal/engine"
 )
@@ -41,13 +47,23 @@ type Server struct {
 	eng   *engine.Engine
 	token string
 	mux   *http.ServeMux
+	base  string // http://127.0.0.1:PORT/
+
+	mu    sync.Mutex
+	codes map[string]time.Time // one-time launch code → expiry
+}
+
+const codeTTL = 2 * time.Minute
+
+func randHex() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }
 
 // New builds a Server with a fresh session token.
 func New(eng *engine.Engine) *Server {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	s := &Server{eng: eng, token: hex.EncodeToString(b), mux: http.NewServeMux()}
+	s := &Server{eng: eng, token: randHex(), mux: http.NewServeMux(), codes: map[string]time.Time{}}
 	s.routes()
 	return s
 }
@@ -56,7 +72,7 @@ func New(eng *engine.Engine) *Server {
 func (s *Server) Token() string { return s.token }
 
 // Start listens on addr ("" = a random loopback port), serves in the background,
-// and returns the browser URL (token in the fragment).
+// and returns a launch URL (see LaunchURL).
 func (s *Server) Start(addr string) (string, error) {
 	if addr == "" {
 		addr = "127.0.0.1:0"
@@ -66,7 +82,52 @@ func (s *Server) Start(addr string) (string, error) {
 		return "", err
 	}
 	go func() { _ = http.Serve(ln, s.mux) }()
-	return fmt.Sprintf("http://%s/#%s", ln.Addr().String(), s.token), nil
+	s.base = fmt.Sprintf("http://%s/", ln.Addr().String())
+	return s.LaunchURL(), nil
+}
+
+// LaunchURL mints a fresh one-time code and returns the console URL carrying it.
+// Mint one per window open; append FocusFragment as before.
+func (s *Server) LaunchURL() string {
+	c := randHex()
+	s.mu.Lock()
+	now := time.Now()
+	for k, exp := range s.codes {
+		if now.After(exp) {
+			delete(s.codes, k)
+		}
+	}
+	s.codes[c] = now.Add(codeTTL)
+	s.mu.Unlock()
+	return s.base + "#c=" + c
+}
+
+// handleSession trades a one-time launch code for the session token.
+func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	if !isLoopback(r.RemoteAddr) {
+		http.Error(w, "loopback only", http.StatusForbidden)
+		return
+	}
+	var b struct{ Code string }
+	if !decode(w, r, &b) {
+		return
+	}
+	s.mu.Lock()
+	var exp time.Time
+	ok := false
+	for c, e := range s.codes { // constant-time per entry: no timing hint about valid codes
+		if subtle.ConstantTimeCompare([]byte(c), []byte(b.Code)) == 1 {
+			exp, ok = e, true
+			delete(s.codes, c)
+		}
+	}
+	s.mu.Unlock()
+	if !ok || b.Code == "" || time.Now().After(exp) {
+		http.Error(w, "bad or used code", http.StatusUnauthorized)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]string{"token": s.token})
 }
 
 func (s *Server) routes() {
@@ -81,7 +142,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/need-dismiss", s.guard(s.handleNeedDismiss))
 	s.mux.HandleFunc("POST /api/env-enabled", s.guard(s.handleEnvEnabled))
 	s.mux.HandleFunc("POST /api/secret-enabled", s.guard(s.handleSecretEnabled))
-	s.mux.HandleFunc("GET /api/reveal", s.guard(s.handleReveal))
+	s.mux.HandleFunc("POST /api/session", s.handleSession)
 	s.mux.HandleFunc("POST /api/secret-unset", s.guard(s.handleSecretUnset))
 	s.mux.HandleFunc("POST /api/secret-rename", s.guard(s.handleSecretRename))
 	s.mux.HandleFunc("POST /api/secret-delete", s.guard(s.handleSecretDelete))
@@ -109,7 +170,7 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "loopback only", http.StatusForbidden)
 			return
 		}
-		if r.Header.Get("X-Teapot-Token") != s.token {
+		if subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Teapot-Token")), []byte(s.token)) != 1 {
 			http.Error(w, "bad token", http.StatusUnauthorized)
 			return
 		}
@@ -120,7 +181,7 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 
 func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
 	_, _ = w.Write(indexHTML)
 }
 

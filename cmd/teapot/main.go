@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"flag"
 	"fmt"
@@ -136,6 +137,16 @@ func openEngineWith(onNeed func(engine.Need), wait time.Duration) (*engine.Engin
 // TEAPOT_PASSPHRASE=… line), else a hidden prompt — but only on a terminal: under
 // MCP, stdin is the protocol stream and must never be read as a passphrase.
 func passphrase(dir string) (string, error) {
+	// The desktop app pipes the passphrase on stdin rather than the environment
+	// (which other same-user processes can read via /proc). Only for `ui`, never mcp.
+	if os.Getenv("TEAPOT_UNLOCK_STDIN") == "1" {
+		os.Unsetenv("TEAPOT_UNLOCK_STDIN")
+		line, err := bufio.NewReader(os.Stdin).ReadString('\n')
+		if p := strings.TrimRight(line, "\r\n"); p != "" {
+			return p, nil
+		}
+		return "", fmt.Errorf("no passphrase on stdin: %v", err)
+	}
 	if p := os.Getenv("TEAPOT_PASSPHRASE"); p != "" {
 		return p, nil
 	}
@@ -475,25 +486,27 @@ func cmdMCP(_ []string) error {
 	// host), throttled so rapid retries don't spam browser tabs. The UI and the MCP
 	// server share ONE engine, so a secret the human adds is live for the next call.
 	var mu sync.Mutex
-	var uiURL string
+	var ui *web.Server
 	var lastOpen time.Time
 	e, err := openEngineWith(func(n engine.Need) {
 		mu.Lock()
 		defer mu.Unlock()
-		if uiURL == "" || time.Since(lastOpen) < 8*time.Second {
+		if ui == nil || time.Since(lastOpen) < 8*time.Second {
 			return
 		}
 		lastOpen = time.Now()
-		_ = web.OpenApp(uiURL + web.FocusFragment(n)) // open the app focused on the blocked item
+		_ = web.OpenApp(ui.LaunchURL() + web.FocusFragment(n)) // open the app focused on the blocked item
 	}, 5*time.Minute) // the agent's call waits while the human acts in the window (setup forms take a while)
 	if err != nil {
 		return err
 	}
-	uiURL, err = web.New(e).Start("")
-	if err != nil {
+	srv := web.New(e)
+	if _, err := srv.Start(""); err != nil { // the URL is a one-time code; never log it
 		return err
 	}
-	fmt.Fprintln(os.Stderr, "teapot ui:", uiURL)
+	mu.Lock()
+	ui = srv
+	mu.Unlock()
 	fmt.Fprintln(os.Stderr, "teapot mcp: serving on stdio")
 	return mcp.NewServer(e).Run(context.Background(), msdk.NewStdioTransport())
 }
@@ -508,26 +521,27 @@ func cmdUI(args []string) error {
 	// on the blocked item, throttled so retries don't spam. Even in --no-open mode the
 	// app is already loaded, so this just re-focuses it (single-instance) via Electron.
 	var mu sync.Mutex
-	var uiURL string
+	var ui *web.Server
 	var lastOpen time.Time
 	e, err := openEngineWith(func(n engine.Need) {
 		mu.Lock()
 		defer mu.Unlock()
-		if uiURL == "" || time.Since(lastOpen) < 8*time.Second {
+		if ui == nil || time.Since(lastOpen) < 8*time.Second {
 			return
 		}
 		lastOpen = time.Now()
-		_ = web.OpenApp(uiURL + web.FocusFragment(n))
+		_ = web.OpenApp(ui.LaunchURL() + web.FocusFragment(n))
 	}, 0)
 	if err != nil {
 		return err
 	}
-	url, err := web.New(e).Start("")
+	srv := web.New(e)
+	url, err := srv.Start("")
 	if err != nil {
 		return err
 	}
 	mu.Lock()
-	uiURL = url
+	ui = srv
 	mu.Unlock()
 	if *noOpen {
 		fmt.Println(url) // bare URL on its own line: the shell reads this and loads it

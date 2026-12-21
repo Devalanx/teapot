@@ -35,8 +35,9 @@ const (
 // secretRef matches {{secret.NAME}} (spaces inside the braces allowed).
 var secretRef = regexp.MustCompile(`\{\{\s*secret\.([A-Za-z0-9_.-]+)\s*\}\}`)
 
-// privateKeyPEM finds PEM private-key blocks in output (auto-captured as a safety
-// net, e.g. `cat ~/.ssh/id_ed25519` is a read and runs unapproved in guarded envs).
+// privateKeyPEM finds PEM private-key blocks in output and captures them. Best-effort
+// defense in depth only: an encoded or partial key won't match. The boundary is the
+// gate: commands naming credential files ask first (policy.TouchesCredentials).
 var privateKeyPEM = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
 
 // SSHRequest is what the agent brings. Secret references ({{secret.NAME}}) are
@@ -70,7 +71,8 @@ type SSHRequest struct {
 	stdinLabel string         // shown instead of stdin in approvals/log
 	stdinFrom  io.Reader      // streamed after stdin (file copy upload)
 	stdoutTo   io.Writer      // stdout streamed here, not returned (file copy download)
-	alwaysAsk  bool           // never auto-run, even when policy allows
+	alwaysAsk  bool           // never auto-run, even when policy allows (except Full)
+	forceAsk   bool           // never auto-run, not even at Full
 	maxTimeout time.Duration  // overrides maxSSHTimeout (long copies)
 }
 
@@ -207,15 +209,26 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 		sudoLine = "{{secret." + e.sudoSecretName(r.Service, r.Env) + "}}\n"
 	}
 	refs := refNames(sudoLine)
+	var stdinRefs []string // secrets the AGENT placed: the remote can echo them back transformed
 	if !r.rawStdin {
-		refs = append(refs, refNames(r.Stdin)...)
+		stdinRefs = refNames(r.Stdin)
+		refs = append(refs, stdinRefs...)
 	}
 	effect := policy.ClassifyCommand(r.Command, env.SSH.ReadOnly)
 	if r.effect != nil {
 		effect = *r.effect
 	}
 	decision := policy.Decide(env.Access, effect)
-	if (len(refs) > 0 || r.alwaysAsk) && decision == policy.Allow && env.Access != policy.Full {
+	// A command that names credential files (keys, shadow, .env, cloud creds) also
+	// asks: masking can't catch a key read in any form but plain PEM.
+	credRead := policy.TouchesCredentials(r.Command)
+	if (len(refs) > 0 || r.alwaysAsk || credRead) && decision == policy.Allow && env.Access != policy.Full {
+		decision = policy.AskHuman
+	}
+	// Even at Full: a secret the agent put in stdin, or overwriting a local file,
+	// always needs a human. Full skips approval for commands, never for these.
+	// (Sudo alone stays automatic at Full — Teapot feeds the password to sudo itself.)
+	if (len(stdinRefs) > 0 || r.forceAsk) && decision == policy.Allow {
 		decision = policy.AskHuman
 	}
 	switch decision {
@@ -225,7 +238,7 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 		code := e.sshCode(r)
 		if !e.consumeApproval(r.Service, r.Env, code) {
 			cr := CallRequest{Code: code, Service: r.Service, Env: r.Env, Method: "SSH", URL: "ssh://" + target}
-			pid := e.recordPending(cr, target)
+			pid := e.recordPending(cr, target, code) // the code IS the exact command
 			approved, denied := e.waitApproval(ctx, r.Service, r.Env, code, pid)
 			if denied {
 				return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: "the user denied this command"}), nil

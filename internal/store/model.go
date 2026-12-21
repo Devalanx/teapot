@@ -9,6 +9,8 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
+	"regexp"
 	"sort"
 	"time"
 
@@ -183,4 +185,26 @@ func DefaultEnvs() []Env {
 		{Name: "stg", Hosts: []string{}, Access: policy.Ask},
 		{Name: "prod", Hosts: []string{}, Access: policy.Ask},
 	}
+}
+
+var (
+	nameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9 _.@:+-]{0,79}$`)
+	hostRe = regexp.MustCompile(`^[A-Za-z0-9*.:\[\]-]{1,253}$`)
+)
+
+// CheckName rejects service/environment names that could carry markup or script
+// into the console. Names come from agents, so they are untrusted.
+func CheckName(kind, name string) error {
+	if !nameRe.MatchString(name) {
+		return fmt.Errorf("invalid %s name %q: use letters, digits, space and _ . @ : + - (max 80)", kind, name)
+	}
+	return nil
+}
+
+// CheckHost rejects anything that isn't a plain hostname, IP, or *.wildcard.
+func CheckHost(h string) error {
+	if !hostRe.MatchString(h) {
+		return fmt.Errorf("invalid host %q", h)
+	}
+	return nil
 }

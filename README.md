@@ -69,7 +69,8 @@ Teapot sits between the agent and your infrastructure.
 - **Read, write and copy files**, including config files that need a password
   (`{{secret.NAME}}` is filled in on the server, never in the chat).
 - **Large files and archives** move between your machine and the server without
-  passing through the AI.
+  passing through the AI. Your keys, credentials and settings (dotfiles in your
+  home folder) can never be copied out or overwritten this way.
 - **Several users per server** — e.g. `deploy` can work freely while `root`
   always asks you first.
 - **Your existing SSH keys** — pick one from `~/.ssh` by name; it's used in place
@@ -79,7 +80,8 @@ Teapot sits between the agent and your infrastructure.
 
 ### APIs, with the auth handled
 - Authenticated HTTP calls with your token, key or login applied automatically.
-- Secrets are only ever sent to the hosts you allow.
+- Secrets are only ever sent to the hosts you allow — redirects are never followed
+  with a secret attached, and SSH logins can never be sent over HTTP.
 - Login flows that mint short-lived tokens run on their own — the agent just calls
   the API.
 
@@ -89,7 +91,8 @@ Teapot sits between the agent and your infrastructure.
   the name.
 - Need a new password (a database user, a service account)? The agent can have
   Teapot **generate one it never sees**.
-- If a server prints a secret back — even base64- or hex-encoded — Teapot masks it.
+- If a server prints a secret back — even base64- or hex-encoded, even wrapped
+  across lines — Teapot masks it.
   Private keys that appear in output are captured and hidden automatically.
 
 ### Human approval, exactly where it matters
@@ -97,7 +100,7 @@ Five access levels, from most to least trusting:
 
 | | Level | The agent may… |
 |---|---|---|
-| ⚡ | **Full** | do everything without asking |
+| ⚡ | **Full** | do everything without asking — except putting a secret into a command or overwriting a local file, which always asks |
 | 🔓 | **Open** | do anything except use secrets, sudo or delete |
 | 🛡 | **Guarded** | read freely, ask before changing anything |
 | ❓ | **Ask** | ask before every command |
@@ -122,8 +125,13 @@ Approve once, for the session, for a few minutes, or always — or deny.
 
 ### Agents use it by default
 Teapot tells connected agents how to use it, ships with an agent skill, and can
-optionally block raw `ssh`/`scp` and credentialed `curl` — so the safe path is also
-the only path.
+optionally block raw `ssh`/`scp`, credentialed `curl`, and any shell access to
+Teapot's own files and your private keys — so the safe path is also the only path.
+
+> **Know the limit.** The agent runs as your OS user. The guard hook and the
+> agent's file-permission rules keep it away from Teapot's vault and your keys,
+> but a determined process running as you can always read your own files. For
+> hard isolation, run Teapot under a separate OS user (on the roadmap).
 
 ---
 
@@ -205,6 +213,7 @@ server and fuzz tests for masking and command classification).
 - [ ] Database access — safe queries on Postgres and MySQL
 
 **Security**
+- [ ] Run Teapot as a separate OS user, so the agent can't read its files at all
 - [ ] Change the vault passphrase from the app
 - [ ] Unlock with the OS keychain instead of a passphrase file
 - [ ] Re-confirm a changed server key from the app

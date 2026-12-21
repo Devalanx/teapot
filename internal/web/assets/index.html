@@ -167,7 +167,17 @@ document.getElementById('theme').onclick=function(){
   paintThemeIcon();
 };
 
-const HASH = location.hash.slice(1).split('&'), TOKEN = HASH[0];
+const HASH = location.hash.slice(1).split('&');
+// The URL carries a one-time launch code (c=…), never the session token: whoever
+// opens it first trades the code for the token, so a URL seen later in a log or the
+// process list is useless. The token then lives only in this window's session.
+let TOKEN = '';
+(function(){
+  const c = (HASH[0].match(/^c=([0-9a-f]{32})$/)||[])[1];
+  if(c){ try{ const x=new XMLHttpRequest(); x.open('POST','/api/session',false); x.setRequestHeader('Content-Type','application/json'); x.send(JSON.stringify({code:c})); if(x.status===200) TOKEN=JSON.parse(x.responseText).token; }catch(e){}
+    history.replaceState(null,'',location.pathname+location.search+'#'+HASH.slice(1).join('&')); }
+  try{ if(TOKEN) sessionStorage.setItem('tp-token',TOKEN); else TOKEN=sessionStorage.getItem('tp-token')||''; }catch(e){}
+})();
 let ENVS = ['local','dev','stg','prod'];
 const NOREVEAL = ['SSH_KEY','SSH_KEY_PASSPHRASE']; // private keys are used, never shown
 // columns = the current service's envs (an SSH server may have just "default")
@@ -177,8 +187,16 @@ HASH.slice(1).forEach(p=>{ if(p.startsWith('focus=')){ const v=p.slice(6).split(
 let STATE = {services:[],needs:[],pendings:[]}, CUR = null, ACTS = [], TABNAME = (FOCUS&&FOCUS.kind==='approval')?'approvals':'secrets';
 function niId(s,e,n){ return ('ni-'+[s,e,n].join('-')).replace(/[^\w-]/g,'_'); }
 const H = { 'X-Teapot-Token': TOKEN, 'Content-Type':'application/json' };
-async function api(m,p,b){ const r=await fetch(p,{method:m,headers:H,body:b?JSON.stringify(b):undefined}); if(!r.ok) throw new Error(await r.text()); return r.headers.get('content-type')?.includes('json')?r.json():r.text(); }
-function esc(s){ return (s??'').toString().replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+async function api(m,p,b){ if(m==='POST') weakWarn(b); const r=await fetch(p,{method:m,headers:H,body:b?JSON.stringify(b):undefined}); if(!r.ok) throw new Error(await r.text()); return r.headers.get('content-type')?.includes('json')?r.json():r.text(); }
+// A short secret can be guessed by an agent: it prints candidates and watches which
+// one comes back masked. Warn (after the save's own toast) so the human can rotate it.
+function weakWarn(b){ const v=b&&(b.value||b.password||b.sudo_password); if(typeof v==='string' && v.length>0 && v.length<12) setTimeout(()=>toast('Saved, but this secret is short — an agent could guess it. Use 12+ characters.'),2500); }
+function esc(s){ return (s??'').toString().replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+// js(): text for a '…' string inside an inline handler. Every char that HTML or JS
+// treats specially becomes a \uXXXX escape, so HTML-decoding the attribute can't
+// reintroduce a quote and the value can never close the string.
+function js(s){ return (s??'').toString().replace(/[\\'"&<>`$\n\r\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')); }
+function num(n){ return Number(n)||0; }
 function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',2400); }
 function svc(name){ return STATE.services.find(s=>s.name===name); }
 
@@ -203,9 +221,9 @@ function svcMatches(s,q){ if(!q) return true; q=q.toLowerCase();
   return [s.name,s.detail,s.environment,...s.envs.map(e=>e.ssh||''),...s.envs.flatMap(e=>e.hosts||[])].some(x=>(x||'').toLowerCase().includes(q)); }
 function renderRail(){
   const closed=closedGroups(), q=(document.getElementById('q')||{}).value||'';
-  const row=s=>`<div class="svc ${s.name===CUR?'on':''}" onclick="pick('${esc(s.name)}')" title="${esc(s.detail||'')}"><span class="ico">${(KINDS.find(x=>x.k===s.kind)||KINDS[2]).ico}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(s.name)}${s.environment?`<span class="envpill">${esc(s.environment)}</span>`:''}${s.also_api?' <span class="mut" style="font-size:11px">+ API</span>':''}<span class="sub">${esc(s.detail||'')}</span></span><span class="x" title="delete service" style="color:var(--mut);padding:0 2px;font-size:11px" onclick="event.stopPropagation();delService('${esc(s.name)}')">${XMARK}</span></div>`;
+  const row=s=>`<div class="svc ${s.name===CUR?'on':''}" onclick="pick('${js(s.name)}')" title="${esc(s.detail||'')}"><span class="ico">${(KINDS.find(x=>x.k===s.kind)||KINDS[2]).ico}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(s.name)}${s.environment?`<span class="envpill">${esc(s.environment)}</span>`:''}${s.also_api?' <span class="mut" style="font-size:11px">+ API</span>':''}<span class="sub">${esc(s.detail||'')}</span></span><span class="x" title="delete service" style="color:var(--mut);padding:0 2px;font-size:11px" onclick="event.stopPropagation();delService('${js(s.name)}')">${XMARK}</span></div>`;
   const items = KINDS.map(g=>{ const list=STATE.services.filter(s=>(s.kind||'new')===g.k && svcMatches(s,q)); if(!list.length) return '';
-      return `<div class="grp ${!q&&closed.includes(g.k)?'closed':''}"><div class="grp-h" onclick="toggleGroup('${g.k}')">${CHEV}<span>${g.label}</span><span class="cnt">${list.length}</span></div><div class="grp-b">${list.map(row).join('')}</div></div>`; }).join('')
+      return `<div class="grp ${!q&&closed.includes(g.k)?'closed':''}"><div class="grp-h" onclick="toggleGroup('${js(g.k)}')">${CHEV}<span>${g.label}</span><span class="cnt">${list.length}</span></div><div class="grp-b">${list.map(row).join('')}</div></div>`; }).join('')
     || `<div class="mut" style="padding:8px 10px">${q?'nothing matches':'none yet — click + New'}</div>`;
   document.getElementById('rail').innerHTML = items;
 }
@@ -225,11 +243,11 @@ function renderBanner(){
   const el=document.getElementById('banner'); const parts=[];
   STATE.needs.forEach(n=>{
     if(n.kind==='secret'){ const id=niId(n.service,n.env,n.secret);
-      parts.push(`<div class="item" data-f="secret|${esc(n.service)}|${esc(n.env)}|${esc(n.secret)}"><span><b>Enter the secret</b> <span class="mono">${esc(n.secret)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> — paste its value to unblock the agent.</span>${n.secret==='SSH_KEY'?`<textarea id="${id}" rows="3" placeholder="paste the private key (PEM)" style="flex:1;min-width:170px;font:12px monospace"></textarea>`:`<input id="${id}" type="password" placeholder="paste ${esc(n.secret)} value" style="flex:1;min-width:170px">`}<button class="go" onclick="saveNeed('${esc(n.service)}','${esc(n.env)}','${esc(n.secret)}','${id}')">Save &amp; resume</button></div>`); }
+      parts.push(`<div class="item" data-f="secret|${esc(n.service)}|${esc(n.env)}|${esc(n.secret)}"><span><b>Enter the secret</b> <span class="mono">${esc(n.secret)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> — paste its value to unblock the agent.</span>${n.secret==='SSH_KEY'?`<textarea id="${id}" rows="3" placeholder="paste the private key (PEM)" style="flex:1;min-width:170px;font:12px monospace"></textarea>`:`<input id="${id}" type="password" placeholder="paste ${esc(n.secret)} value" style="flex:1;min-width:170px">`}<button class="go" onclick="saveNeed('${js(n.service)}','${js(n.env)}','${js(n.secret)}','${js(id)}')">Save &amp; resume</button></div>`); }
     else if(n.kind==='ssh'){ parts.push(sshForm(n)); }
-    else if(n.kind==='host'){ parts.push(`<div class="item" data-f="host|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}"><span><b>Allow the host</b> <span class="mono">${esc(n.host)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> so the agent may reach it.</span><button class="go" onclick="allow('${esc(n.service)}','${esc(n.env)}','${esc(n.host)}')">Allow &amp; resume</button></div>`); }
+    else if(n.kind==='host'){ parts.push(`<div class="item" data-f="host|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}"><span><b>Allow the host</b> <span class="mono">${esc(n.host)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> so the agent may reach it.${(()=>{ const sv=svc(n.service), en=sv&&sv.envs.find(e=>e.name===n.env), all=en?en.secrets.map(x=>x.name):[]; const now=(n.secrets||[]); return now.length||all.length?`<br><span class="mut">This call sends: <b class="mono">${esc(now.join(', ')||'no secret')}</b>${all.length?` · once allowed, any secret of ${esc(n.env)} may be sent there: <span class="mono">${esc(all.join(', '))}</span>`:''}</span>`:''; })()}</span><button class="go" onclick="allow('${js(n.service)}','${js(n.env)}','${js(n.host)}')">Allow &amp; resume</button></div>`); }
   });
-  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'?` <span class="mono">${esc(p.code.replace(/^ssh: /,''))}</span>`:''}</span><button class="go" onclick="approve(${p.id},'once')">Approve once</button><button class="lt" onclick="deny(${p.id})">Deny</button></div>`));
+  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'?` <span class="mono">${esc(p.code.replace(/^ssh: /,''))}</span>`:''}</span><button class="go" onclick="approve(${num(p.id)},'once')">Approve once</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button></div>`));
   // Rebuild only when the needs/approvals change (the 3 s poll must never reset a
   // form being filled in); if it must rebuild, carry over what was typed.
   const sig=JSON.stringify([STATE.needs,STATE.pendings,STATE.environments]);
@@ -283,7 +301,7 @@ const PICKS={}; let pickSeq=0;
 function accPicker(value, onPick, fallback){
   const id='ap'+(++pickSeq); PICKS[id]={value:value||'', onPick, fallback};
   if(pickSeq%100===0) for(const k in PICKS) if(!document.getElementById(k)) delete PICKS[k]; // forget pickers no longer on screen
-  return `<button type="button" class="accbtn" id="${id}" onclick="openAccMenu('${id}')" onkeydown="if(event.key==='ArrowDown'){event.preventDefault();openAccMenu('${id}')}" aria-haspopup="listbox" aria-expanded="false" aria-label="agent access">${pickFace(id)}</button>`;
+  return `<button type="button" class="accbtn" id="${id}" onclick="openAccMenu('${js(id)}')" onkeydown="if(event.key==='ArrowDown'){event.preventDefault();openAccMenu('${js(id)}')}" aria-haspopup="listbox" aria-expanded="false" aria-label="agent access">${pickFace(id)}</button>`;
 }
 function pickFace(id){ const p=PICKS[id];
   const badge = p.value ? accBadge(p.value) : `${accBadge(p.fallback.level,true)}<span class="mut" style="font-size:11.5px">${esc(p.fallback.label)}</span>`;
@@ -292,7 +310,7 @@ function setPick(id, v){ const p=PICKS[id]; if(!p) return; p.value=v||''; const 
 function openAccMenu(id){
   const p=PICKS[id], btn=document.getElementById(id), m=document.getElementById('accmenu'); if(!p||!btn) return;
   if(m.dataset.for===id && m.style.display==='block'){ closeAccMenu(); return; }
-  const row=(v,badge,desc)=>`<button type="button" role="option" class="ai${(p.value||'')===v?' sel':''}" aria-selected="${(p.value||'')===v}" onclick="choosePick('${id}','${v}')">
+  const row=(v,badge,desc)=>`<button type="button" role="option" class="ai${(p.value||'')===v?' sel':''}" aria-selected="${(p.value||'')===v}" onclick="choosePick('${js(id)}','${js(v)}')">
       <span class="ai-b">${badge}</span><span class="ai-d">${desc}</span><span class="ai-c">${(p.value||'')===v?'✓':''}</span></button>`;
   m.innerHTML = `<div class="am-h">Agent may · most → least permissive</div>`
     + (p.fallback ? row('', accBadge(p.fallback.level,true), `<b>${esc(p.fallback.label)}</b> — currently ${esc(p.fallback.level)}`)+'<div class="am-sep"></div>' : '')
@@ -320,7 +338,7 @@ function sshForm(n){
   const pinned = pin && (!t.host || splitHost(pin.addr).host===t.host) ? pin : null; // same server → already trusted
   const lg=n.login||{}, editing=mode==='edit', srvLocked=mode==='edit'||mode==='add-user';
   const curEnv=n.environment||(svc(n.service)||{}).environment||'';
-  const envSel=`<select id="${id}-envsel" style="width:130px" onchange="sshEnvPick('${id}')"><option value="">— none —</option>${STATE.environments.map(e=>`<option ${e.name===curEnv?'selected':''}>${esc(e.name)}</option>`).join('')}</select>`;
+  const envSel=`<select id="${id}-envsel" style="width:130px" onchange="sshEnvPick('${js(id)}')"><option value="">— none —</option>${STATE.environments.map(e=>`<option ${e.name===curEnv?'selected':''}>${esc(e.name)}</option>`).join('')}</select>`;
   if(!n.access && curEnv && mode!=='edit') n.access=envAccess(curEnv,'ssh');
   const title = mode==='need' ? `<b>Set up SSH access</b> — the agent wants to run a command on <span class="mono">${esc(n.host||n.service)}</span>. Teapot will log in for it; it never sees the key or password.`
     : mode==='new' ? '<b>New SSH server</b> — Teapot logs in for the agent; the agent never sees the key or password.'
@@ -332,20 +350,20 @@ function sshForm(n){
   const sudoHint = editing&&lg.has_sudo ? '•••••••• saved — type to replace' : 'optional — if different from the login password';
   const isKey = editing ? lg.auth==='key' : false;
   return `<div class="item" data-f="ssh|${esc(n.service)}|${esc(n.env||'')}|${esc(n.host||'')}" data-mode="${mode}" data-env="${esc(editing?n.env:'')}" data-haspw="${lg.has_password?1:''}" data-keyname="${esc(lg.key_name||'')}" style="display:block">
-  <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="eye" title="dismiss — the agent's request gets 'not set up'" onclick='dismissNeed(${JSON.stringify({kind:"ssh",service:n.service,env:n.env||"",host:n.host||""}).replace(/'/g,"&#39;")})'>${XMARK}</button>`:''}</div>
+  <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="eye" title="dismiss — the agent's request gets 'not set up'" onclick="dismissNeed({kind:'ssh',service:'${js(n.service)}',env:'${js(n.env||'')}',host:'${js(n.host||'')}'})">${XMARK}</button>`:''}</div>
   <div style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:7px 10px;align-items:center;max-width:640px">
     <span class="mut">Name</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-svc" value="${esc(n.service||'')}" placeholder="e.g. web-prod or vpn" style="flex:1;min-width:0" ${srvLocked?'readonly':''} oninput="sshFieldOk(this)"><span class="mut">env</span>${envSel}</span>
-    <span class="mut">Server</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(t.host||(pinned?splitHost(pinned.addr).host:''))}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sshKeyReset('${id}');sshFieldOk(this)"><span class="mut">port</span><input id="${id}-port" value="${esc(t.port||(pinned?splitHost(pinned.addr).port:'')||'22')}" style="width:62px" inputmode="numeric" oninput="sshKeyReset('${id}')"><button class="lt" onclick="sshFetchKey('${id}')">Check host key</button></span>
+    <span class="mut">Server</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(t.host||(pinned?splitHost(pinned.addr).host:''))}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sshKeyReset('${js(id)}');sshFieldOk(this)"><span class="mut">port</span><input id="${id}-port" value="${esc(t.port||(pinned?splitHost(pinned.addr).port:'')||'22')}" style="width:62px" inputmode="numeric" oninput="sshKeyReset('${js(id)}')"><button class="lt" onclick="sshFetchKey('${js(id)}')">Check host key</button></span>
     <span class="mut">Username</span><span><input id="${id}-user" value="${esc(n.user||t.user)}" placeholder="login user on the server, e.g. root or ubuntu" style="width:100%" ${editing?'readonly':''} oninput="sshFieldOk(this)" autocomplete="off"></span>
     <span class="mut">Host key</span>${keyBox}
-    <span class="mut">Login with</span><span><label><input type="radio" name="${id}-how" value="pw" ${isKey?'':'checked'} onchange="sshHow('${id}')"> password</label> &nbsp; <label><input type="radio" name="${id}-how" value="key" ${isKey?'checked':''} onchange="sshHow('${id}')"> private key</label></span>
+    <span class="mut">Login with</span><span><label><input type="radio" name="${id}-how" value="pw" ${isKey?'':'checked'} onchange="sshHow('${js(id)}')"> password</label> &nbsp; <label><input type="radio" name="${id}-how" value="key" ${isKey?'checked':''} onchange="sshHow('${js(id)}')"> private key</label></span>
     <span class="mut" id="${id}-pwl">Password</span><input id="${id}-pw" type="password" autocomplete="new-password" placeholder="${pwHint}" oninput="sshFieldOk(this)">
-    <span class="mut" id="${id}-ksl" style="display:none">Key</span><select id="${id}-ks" style="display:none;width:100%;min-width:0" onchange="sshKeyPick('${id}')"><option value="">loading keys…</option></select>
+    <span class="mut" id="${id}-ksl" style="display:none">Key</span><select id="${id}-ks" style="display:none;width:100%;min-width:0" onchange="sshKeyPick('${js(id)}')"><option value="">loading keys…</option></select>
     <span class="mut" id="${id}-kpl" style="display:none">Key passphrase</span><input id="${id}-kp" type="password" placeholder="only if the key has one" style="display:none" autocomplete="new-password">
     <span class="mut">Sudo password</span><input id="${id}-sudo" type="password" placeholder="${sudoHint}" autocomplete="new-password">
     <span class="mut">Agent may</span><span style="display:flex;align-items:center;gap:10px"><input type="hidden" id="${id}-acc" value="${esc(n.access||'guarded')}">${(()=>{ const pid=accPicker(n.access||'guarded', v=>{ const h=document.getElementById(id+'-acc'); h.value=v; h.dataset.touched=1; accDesc(id); }); return pid.replace('class="accbtn"','class="accbtn" data-for-input="'+id+'-acc"'); })()}<span class="mut" id="${id}-accdesc" style="font-size:12.5px">${esc((ACCESS.find(a=>a.v===(n.access||'guarded'))||{}).label||'')}</span></span>
   </div>
-  <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="go" id="${id}-save" onclick="sshSave('${id}')">${mode==='need'?'Save &amp; resume':'Save'}</button>${modal?'<button class="lt" onclick="closeModal()">Cancel</button>':''} <span id="${id}-msg" class="mut" style="font-size:12.5px">${mode==='need'?'Saving checks the server\'s key, then resumes the agent\'s waiting call.':''}</span></div></div>`;
+  <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="go" id="${id}-save" onclick="sshSave('${js(id)}')">${mode==='need'?'Save &amp; resume':'Save'}</button>${modal?'<button class="lt" onclick="closeModal()">Cancel</button>':''} <span id="${id}-msg" class="mut" style="font-size:12.5px">${mode==='need'?'Saving checks the server\'s key, then resumes the agent\'s waiting call.':''}</span></div></div>`;
 }
 // default access an environment gives a kind of service (see store.GlobalEnv.AccessFor)
 function builtinAccess(name){ return name==='local'?'open':name==='dev'?'guarded':'ask'; }
@@ -400,7 +418,7 @@ async function sshFetchKey(id){
   box.textContent='connecting…';
   try{ const r=await api('POST','/api/ssh/hostkey',{addr:sshAddr(id)});
     box.dataset.key=r.key; box.className='';
-    box.innerHTML=`<span class="mono">${esc(r.type)} ${esc(r.fingerprint)}</span><br><label><input type="checkbox" id="${id}-trust" onchange="if(this.checked) sshMsg('${id}','Key trusted — press Save.')"> I trust this server's key</label> <span class="mut" style="font-size:12px">(compare with <span class="mono">ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</span> on the server)</span>`;
+    box.innerHTML=`<span class="mono">${esc(r.type)} ${esc(r.fingerprint)}</span><br><label><input type="checkbox" id="${id}-trust" onchange="if(this.checked) sshMsg('${js(id)}','Key trusted — press Save.')"> I trust this server's key</label> <span class="mut" style="font-size:12px">(compare with <span class="mono">ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</span> on the server)</span>`;
     return true;
   }catch(e){ delete box.dataset.key; box.textContent='could not connect'; sshMsg(id,'Could not reach the server: '+e.message,true); return false; }
 }
@@ -470,7 +488,7 @@ function openEnvs(){
 function lvlPicker(val, fallbackLabel, fallbackLevel, onPick){ return accPicker(val, onPick, {label:fallbackLabel, level:fallbackLevel}); }
 function renderEnvMgr(){
   const rows=ENVDRAFT.map((e,i)=>{ const u=e.from?envUsage(e.from):{ssh:[],apis:[]}, parts=[];
-    if(u.ssh.length) parts.push(`<button class="usechip" title="${esc(u.ssh.map(s=>s.name).join(', '))}" onclick="envShow('${esc(e.from)}')">SSH: ${u.ssh.length}</button>`);
+    if(u.ssh.length) parts.push(`<button class="usechip" title="${esc(u.ssh.map(s=>s.name).join(', '))}" onclick="envShow('${js(e.from)}')">SSH: ${u.ssh.length}</button>`);
     if(u.apis.length) parts.push(`<span class="usechip" title="${esc(u.apis.map(s=>s.name).join(', '))}">API: ${u.apis.length}</span>`);
     const base=e.access||builtinAccess(e.name);
     return `<tr><td><input value="${esc(e.name)}" style="width:110px;font-family:var(--mono,monospace);font-size:12.5px;padding:4px 7px" oninput="envRename(${i},this.value)" title="rename"> <span id="envhint-${i}">${envHint(e)}</span></td>
@@ -516,13 +534,13 @@ function renderUsers(){
     const login = l.auth==='key' ? `<span title="private key, used in place — never shown">🔑 ${esc(l.key_name||'key')}</span>` : `<span class="mono" title="password — never shown">${l.has_password?'••••••••':'<span class="mut">not set</span>'}</span>`;
     const envc = s.environment ? `<span class="envpill" style="margin:0">${esc(s.environment)}</span>` : '<span class="mut">—</span>';
     const sel=accPicker(e.access, v=>setAccess(e.name,v).then(load));
-    return `<tr class="${e.disabled?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${e.disabled?'':'checked'} title="turn this user on / off" onchange="toggleEnv('${esc(e.name)}',this.checked)"></td>
+    return `<tr class="${e.disabled?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${e.disabled?'':'checked'} title="turn this user on / off" onchange="toggleEnv('${js(e.name)}',this.checked)"></td>
       <td><b>${esc(u)}</b></td><td>${login}</td><td>${envc}</td><td>${sel}</td>
-      <td style="white-space:nowrap;text-align:right"><button class="lt" style="padding:4px 10px" onclick="editSSHUser('${esc(e.name)}')">Edit</button> <button class="eye" title="remove this user" onclick="delSSHUser('${esc(e.name)}','${esc(u)}')">${XMARK}</button></td></tr>`; }).join('');
+      <td style="white-space:nowrap;text-align:right"><button class="lt" style="padding:4px 10px" onclick="editSSHUser('${js(e.name)}')">Edit</button> <button class="eye" title="remove this user" onclick="delSSHUser('${js(e.name)}','${js(u)}')">${XMARK}</button></td></tr>`; }).join('');
   const extra=[]; users.forEach(e=>e.secrets.filter(x=>!RESERVED.includes(x.name)).forEach(x=>extra.push({env:e.name,user:e.ssh.split('@')[0],name:x.name})));
   el.innerHTML=`<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="mut" style="flex:1">Each user logs in with its own password or key and has its own access level. Passwords and keys are never shown.</span><button class="go" onclick="addSSHUser()">+ Add user</button></div>
     <div class="tscroll"><table style="min-width:600px"><thead><tr><th></th><th>user</th><th>login</th><th>env</th><th>agent may</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`
-    + (extra.length?`<div class="card"><div class="mut" style="margin-bottom:8px">Secrets stored for commands (used as <span class="mono">{{secret.NAME}}</span>; values never shown)</div>${extra.map(x=>`<span class="hostchip mono">${esc(x.user)} · ${esc(x.name)}<button class="hx" title="delete" onclick="delSSHSecret('${esc(x.env)}','${esc(x.name)}')">${XMARK}</button></span>`).join(' ')}</div>`:'');
+    + (extra.length?`<div class="card"><div class="mut" style="margin-bottom:8px">Secrets stored for commands (used as <span class="mono">{{secret.NAME}}</span>; values never shown)</div>${extra.map(x=>`<span class="hostchip mono">${esc(x.user)} · ${esc(x.name)}<button class="hx" title="delete" onclick="delSSHSecret('${js(x.env)}','${js(x.name)}')">${XMARK}</button></span>`).join(' ')}</div>`:'');
 }
 function editSSHUser(env){ const s=svc(CUR), e=s.envs.find(x=>x.name===env); if(!e) return;
   openSSH({mode:'edit', service:CUR, env, user:e.ssh.split('@')[0], host:e.ssh, login:e.login, access:e.access, environment:s.environment}); }
@@ -564,17 +582,16 @@ function renderSecrets(){
   const s=svc(CUR), el=document.getElementById('p-secrets'); if(!s){ el.innerHTML=''; return; }
   const {names,map}=secAgg(s);
   const cell=(name,ev)=>{ const st=map[name]&&map[name][ev]; const set=st&&st.set; const rk=CUR+'|'+ev+'|'+name; const rev=(rk in REVEALED); const id='sv-'+niId(name,ev,'v');
-    return `<td><div class="scell"><input id="${id}" class="cellin" type="${rev?'text':'password'}" value="${rev?esc(REVEALED[rk]):''}" placeholder="${rev?'':(set?'••••••':'—')}" title="${set?'edit to rotate, clear to unset':'set a value'}" onkeydown="if(event.key==='Enter')this.blur()" onchange="saveCell('${esc(name)}','${ev}',this,${set?1:0})">${set?`${NOREVEAL.includes(name)?'':`<button class="eye" title="reveal / hide" onclick="revealCell('${esc(name)}','${ev}')">${rev?EYEOFF:EYE}</button>`}<button class="eye" title="clear this value" onclick="unsetCell('${esc(name)}','${ev}')">${XMARK}</button>`:''}</div></td>`;
+    return `<td><div class="scell"><input id="${id}" class="cellin" type="${rev?'text':'password'}" value="${rev?esc(REVEALED[rk]):''}" placeholder="${rev?'':(set?'••••••':'—')}" title="${set?'edit to rotate, clear to unset':'set a value'}" onkeydown="if(event.key==='Enter')this.blur()" onchange="saveCell('${js(name)}','${js(ev)}',this,${set?1:0})">${set?`<button class="eye" title="clear this value" onclick="unsetCell('${js(name)}','${js(ev)}')">${XMARK}</button>`:''}</div></td>`;
   };
   const row=(name)=>{ const anyDis=ENVS.some(ev=>map[name]&&map[name][ev]&&map[name][ev].disabled);
-    return `<tr class="${anyDis?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${anyDis?'':'checked'} title="enable / disable" onchange="toggleSecret('${esc(name)}',this.checked)"></td><td style="width:23%"><input class="cellin mono" value="${esc(name)}" title="rename" onkeydown="if(event.key==='Enter')this.blur()" onchange="renameSecret('${esc(name)}',this.value)"></td>${ENVS.map(ev=>cell(name,ev)).join('')}<td style="width:34px;text-align:center"><button class="eye" title="delete this secret" onclick="deleteSecretRow('${esc(name)}')">${XMARK}</button></td></tr>`;
+    return `<tr class="${anyDis?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${anyDis?'':'checked'} title="enable / disable" onchange="toggleSecret('${js(name)}',this.checked)"></td><td style="width:23%"><input class="cellin mono" value="${esc(name)}" title="rename" onkeydown="if(event.key==='Enter')this.blur()" onchange="renameSecret('${js(name)}',this.value)"></td>${ENVS.map(ev=>cell(name,ev)).join('')}<td style="width:34px;text-align:center"><button class="eye" title="delete this secret" onclick="deleteSecretRow('${js(name)}')">${XMARK}</button></td></tr>`;
   };
   const addRow=`<tr><td></td><td><input class="cellin" placeholder="+ new secret name" onkeydown="if(event.key==='Enter')this.blur()" onchange="addName(this)"></td>${ENVS.map(()=>'<td></td>').join('')}<td></td></tr>`;
-  el.innerHTML=`<div class="card"><div class="mut" style="margin-bottom:10px">A row per secret, a value per environment. Type in a cell to set or rotate · clear a cell to unset that env · the eye reveals · untick to disable · the × deletes the whole secret · name the bottom row to add one.</div>
-    <div class="tscroll tall"><table style="min-width:680px"><thead><tr><th style="width:30px"></th><th>secret</th>${ENVS.map(e=>`<th>${e}</th>`).join('')}<th style="width:34px"></th></tr></thead><tbody>${names.map(row).join('')}${addRow}</tbody></table></div></div>`;
+  el.innerHTML=`<div class="card"><div class="mut" style="margin-bottom:10px">A row per secret, a value per environment. Type in a cell to set or rotate · clear a cell to unset that env · untick to disable · the × deletes the whole secret · name the bottom row to add one.</div>
+    <div class="tscroll tall"><table style="min-width:680px"><thead><tr><th style="width:30px"></th><th>secret</th>${ENVS.map(e=>`<th>${esc(e)}</th>`).join('')}<th style="width:34px"></th></tr></thead><tbody>${names.map(row).join('')}${addRow}</tbody></table></div></div>`;
 }
 async function saveCell(name,env,input,wasSet){ const v=input.value; if(v===''){ if(wasSet) return unsetCell(name,env); return; } try{ await api('POST','/api/secret',{service:CUR,env,name,value:v}); }catch(e){ toast(e.message); return; } delete REVEALED[CUR+'|'+env+'|'+name]; toast(name+' set for '+env+' — value withheld'); load(); }
-async function revealCell(name,env){ const rk=CUR+'|'+env+'|'+name; if(rk in REVEALED){ delete REVEALED[rk]; renderSecrets(); return; } try{ const r=await api('GET','/api/reveal?service='+encodeURIComponent(CUR)+'&env='+env+'&name='+encodeURIComponent(name)); REVEALED[rk]=r.value; }catch(e){ toast('not set'); return; } renderSecrets(); }
 async function toggleSecret(name,enabled){ for(const ev of ENVS){ await api('POST','/api/secret-enabled',{service:CUR,env:ev,name,enabled}); } toast(name+(enabled?' enabled':' disabled')); load(); }
 function addName(input){ const n=input.value.trim(); if(!n)return; EXTRA[CUR]=EXTRA[CUR]||[]; if(!EXTRA[CUR].includes(n)) EXTRA[CUR].push(n); renderSecrets(); }
 async function renameSecret(oldName,newName){ newName=(newName||'').trim(); if(!newName||newName===oldName){ renderSecrets(); return; }
@@ -590,10 +607,10 @@ function renderAccess(){
   const s=svc(CUR), el=document.getElementById('p-access'); if(!s){ el.innerHTML=''; return; }
   const sig=JSON.stringify(s); if(el._sig===sig) return; el._sig=sig;
   const rows=s.envs.map(e=>{
-    const hosts=e.ssh?`<span class="hostchip mono" title="SSH target (pinned host key)">ssh ${esc(e.ssh)}</span>`:e.hosts.length?e.hosts.map(h=>`<span class="hostchip mono">${esc(h)}<button class="hx" title="remove host" onclick="removeHost('${e.name}','${esc(h)}')">${XMARK}</button></span>`).join(''):'<span class="mut">none allowed</span>';
+    const hosts=e.ssh?`<span class="hostchip mono" title="SSH target (pinned host key)">ssh ${esc(e.ssh)}</span>`:e.hosts.length?e.hosts.map(h=>`<span class="hostchip mono">${esc(h)}<button class="hx" title="remove host" onclick="removeHost('${js(e.name)}','${js(h)}')">${XMARK}</button></span>`).join(''):'<span class="mut">none allowed</span>';
     const sel=accPicker(e.access, v=>setAccess(e.name,v).then(load));
-    return `<tr class="${e.disabled?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${e.disabled?'':'checked'} title="enable / disable this environment" onchange="toggleEnv('${e.name}',this.checked)"></td><td><b>${esc(e.name)}</b></td><td>${hosts}</td><td>${sel}</td>
-      <td><span style="display:inline-flex;gap:6px"><input id="h-${e.name}" placeholder="add host" style="width:120px"><button class="lt" onclick="addHost('${e.name}')">+</button></span></td></tr>`;
+    return `<tr class="${e.disabled?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${e.disabled?'':'checked'} title="enable / disable this environment" onchange="toggleEnv('${js(e.name)}',this.checked)"></td><td><b>${esc(e.name)}</b></td><td>${hosts}</td><td>${sel}</td>
+      <td><span style="display:inline-flex;gap:6px"><input id="h-${e.name}" placeholder="add host" style="width:120px"><button class="lt" onclick="addHost('${js(e.name)}')">+</button></span></td></tr>`;
   }).join('');
   el.innerHTML=`<div class="card"><div class="mut" style="margin-bottom:10px">Tick to enable an environment. For each, which host the agent may reach and what it may do there.</div>
     <div class="tscroll tall"><table style="min-width:600px"><thead><tr><th style="width:30px"></th><th>env</th><th>allowed hosts</th><th>agent access</th><th>allow a host</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
@@ -610,12 +627,12 @@ async function renderActivity(){
   if(sv && sv.kind==='ssh'){ // SSH: commands per user; no Postman / curl / re-run
     const userOf=env=>{ const e=sv.envs.find(x=>x.name===env); return e&&e.ssh?e.ssh.split('@')[0]:env; };
     const rows=ACTS.map(a=>`<tr><td class="mut">${a.id}</td><td>${a.success?'<span style="color:var(--ok)">✓</span>':'<span class="mut">·</span>'}</td><td>${esc(a.decision)}</td><td>${esc(userOf(a.env))}</td><td>${a.decision!=='allow'?'':(a.success||a.status)?esc(a.status):'<span style="color:var(--warn)">error</span>'}</td><td class="mono" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(a.code)}">${esc(a.code.replace(/^ssh(\(sudo\))?: /,(m,su)=>su?'sudo ':''))}</td><td class="mut" style="white-space:nowrap">${esc(new Date(a.at).toLocaleString())}</td>
-      <td style="white-space:nowrap"><button class="lt" onclick="viewAct(${a.id})">view</button> <button class="eye" title="delete from history" onclick="delAct(${a.id})">${XMARK}</button></td></tr>`+det(a)).join('');
+      <td style="white-space:nowrap"><button class="lt" onclick="viewAct(${num(a.id)})">view</button> <button class="eye" title="delete from history" onclick="delAct(${num(a.id)})">${XMARK}</button></td></tr>`+det(a)).join('');
     el.innerHTML=`<div class="card"><div class="mut" style="margin:0 0 10px">Commands the agent ran on this server — secrets masked in output.</div>
       <div class="tscroll tall"><table style="min-width:640px"><thead><tr><th>#</th><th></th><th>decision</th><th>user</th><th>exit</th><th>command</th><th>when</th><th></th></tr></thead><tbody>${rows||`<tr><td colspan="8" class="mut">no commands yet</td></tr>`}</tbody></table></div></div>`;
     return; }
   const rows=ACTS.map(a=>`<tr><td class="mut">${a.id}</td><td>${a.success?'<span style="color:var(--ok)">✓</span>':'<span class="mut">·</span>'}</td><td>${esc(a.decision)}</td><td>${esc(a.env)}</td><td class="mono">${esc(a.method)}</td><td>${a.status||''}</td><td class="mono">${esc(a.code)}</td>
-    <td style="white-space:nowrap"><button class="lt" onclick="runAct(${a.id})">run</button> <button class="lt" onclick="viewAct(${a.id})">view</button> <button class="lt" onclick="copyCurl(${a.id})">curl</button> <button class="eye" title="delete from history" onclick="delAct(${a.id})">${XMARK}</button></td></tr>`+det(a)).join('');
+    <td style="white-space:nowrap"><button class="lt" onclick="runAct(${num(a.id)})">run</button> <button class="lt" onclick="viewAct(${num(a.id)})">view</button> <button class="lt" onclick="copyCurl(${num(a.id)})">curl</button> <button class="eye" title="delete from history" onclick="delAct(${num(a.id)})">${XMARK}</button></td></tr>`+det(a)).join('');
   el.innerHTML=`<div class="card"><div class="row" style="margin:0 0 10px"><span class="mut">What the agent called — secrets masked. <b>run</b> re-fires it through the gate.</span><span style="flex:1"></span><button class="lt" ${ACTS.length?'':'disabled'} onclick="exportPostman()">Export Postman</button></div>
     <div class="tscroll tall"><table style="min-width:640px"><thead><tr><th>#</th><th></th><th>decision</th><th>env</th><th>method</th><th>status</th><th>code</th><th></th></tr></thead><tbody>${rows||`<tr><td colspan="8" class="mut">no activity yet</td></tr>`}</tbody></table></div></div>`;
 }
@@ -640,12 +657,12 @@ function renderApprovals(){
   el.innerHTML=STATE.pendings.map(p=>`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent wants to call</div>
     <div class="mono" style="margin-bottom:12px">${esc(p.method)} ${esc(p.host)} — ${esc(p.service)} / ${esc(p.env)} <span class="mut">(${esc(p.code)})</span></div>
     <div class="row" style="gap:6px;flex-wrap:wrap">
-      <button class="go" onclick="approve(${p.id},'once')">Allow once</button>
-      <button class="lt" onclick="approve(${p.id},'session')">This session</button>
-      <button class="lt" onclick="approve(${p.id},'always')">Always</button>
-      <span style="display:inline-flex;gap:5px;align-items:center"><button class="lt" onclick="approveFor(${p.id})">Allow for</button><input id="mins-${p.id}" type="number" value="30" min="1" style="width:58px">min</span>
+      <button class="go" onclick="approve(${num(p.id)},'once')">Allow once</button>
+      <button class="lt" onclick="approve(${num(p.id)},'session')">This session</button>
+      <button class="lt" onclick="approve(${num(p.id)},'always')">Always</button>
+      <span style="display:inline-flex;gap:5px;align-items:center"><button class="lt" onclick="approveFor(${num(p.id)})">Allow for</button><input id="mins-${p.id}" type="number" value="30" min="1" style="width:58px">min</span>
       <span style="flex:1"></span>
-      <button class="lt" onclick="deny(${p.id})">Deny</button>
+      <button class="lt" onclick="deny(${num(p.id)})">Deny</button>
     </div></div>`).join('');
 }
 async function approve(id,scope){ await api('POST','/api/approve',{id,scope:scope||'once'}); toast('approved ('+(scope||'once')+') — the agent can retry'); load(); }

@@ -48,12 +48,13 @@ type secretDTO struct {
 
 // engineNeed mirrors engine.Need for JSON (kept local to avoid leaking the type).
 type engineNeed struct {
-	Kind    string `json:"kind"`
-	Service string `json:"service"`
-	Env     string `json:"env"`
-	Secret  string `json:"secret,omitempty"`
-	Host    string `json:"host,omitempty"`
-	Code    string `json:"code,omitempty"`
+	Kind    string   `json:"kind"`
+	Service string   `json:"service"`
+	Env     string   `json:"env"`
+	Secret  string   `json:"secret,omitempty"`
+	Host    string   `json:"host,omitempty"`
+	Code    string   `json:"code,omitempty"`
+	Secrets []string `json:"secrets,omitempty"`
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
@@ -376,16 +377,6 @@ func (s *Server) handleSecretRename(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleReveal returns a secret value to the HUMAN console only (loopback + token).
-func (s *Server) handleReveal(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	v, found := s.eng.RevealSecret(q.Get("service"), q.Get("env"), q.Get("name"))
-	if !found {
-		http.Error(w, "not set", http.StatusNotFound)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]string{"value": v})
-}
-
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(v); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)

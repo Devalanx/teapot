@@ -3,7 +3,10 @@
 // here — human calls bypass policy entirely (the human is the trust root).
 package policy
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+)
 
 // Access is an environment's AI-access level, from most to least permissive.
 type Access int
@@ -176,4 +179,27 @@ func ClassifyCommand(cmd string, readOnly []string) Effect {
 		}
 	}
 	return Write
+}
+
+// credPath matches command lines that name places credentials live: SSH keys and
+// host keys, shadow/sudoers, cloud/kube/docker/git/db credential files, .env files,
+// key/cert files, or a glob inside a dot-folder (`~/.s*/id*`) that could reach them.
+var credPath = regexp.MustCompile(`(?i)(\.ssh\b|/etc/(ssh|shadow|gshadow|sudoers)|\bid_(rsa|dsa|ecdsa|ed25519)|` +
+	`\.(pem|key|p12|pfx|jks|keystore|kdbx|ppk)\b|\.aws\b|\.kube\b|\.docker/|\.gnupg\b|\.netrc\b|\.git-credentials\b|` +
+	`\.pgpass\b|\.my\.cnf\b|(^|[\s/])\.env(\.[\w-]+)?\b|\bcredentials\b|\bsecrets?\b|` +
+	`/\.[^/\s]*[*?\[])`)
+
+// recursiveRead matches a recursive grep, which can sweep a whole tree of files.
+var recursiveRead = regexp.MustCompile(`^\s*(e|f|z)?grep\b.*\s(-[a-zA-Z]*[rR][a-zA-Z]*|--recursive|--dereference-recursive)\b`)
+
+// TouchesCredentials reports whether a remote command looks like it reads
+// credential material. Such reads are not auto-run: masking only knows the secrets
+// in the vault and PEM private-key blocks, so a key or token file read any other way
+// (base64, grep prefixes, tail -c) would reach the agent in the clear.
+//
+// ponytail: a name-based guard — best-effort. It can't see a path assembled at run
+// time; Guarded's "metacharacters make it a Write" rule covers most of that. Hard
+// guarantees need a login user that can't read credentials on the server.
+func TouchesCredentials(cmd string) bool {
+	return credPath.MatchString(cmd) || recursiveRead.MatchString(cmd)
 }

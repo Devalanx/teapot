@@ -135,3 +135,21 @@ func TestFullAllowsEverything(t *testing.T) {
 		t.Fatal("full must parse and print")
 	}
 }
+
+func TestTouchesCredentials(t *testing.T) {
+	for _, c := range []string{
+		"cat ~/.ssh/id_ed25519", "base64 /home/u/.ssh/id_rsa", "tail -c +40 /root/.ssh/id_ecdsa",
+		"cat /etc/shadow", "cat ~/.aws/credentials", "cat .env", "cat app/.env.production",
+		"cat /etc/ssl/private/site.key", "grep -r BEGIN /home", "grep -rn token .", "cat ~/.s*/id*",
+		"cat ~/.pgpass", "kubectl get secrets",
+	} {
+		if !TouchesCredentials(c) {
+			t.Errorf("%q should count as a credential read", c)
+		}
+	}
+	for _, c := range []string{"uptime", "df -h", "cat /var/log/nginx/error.log", "ls -la /srv/app", "grep error app.log", "tail -n 50 /var/log/syslog", "systemctl status nginx"} {
+		if TouchesCredentials(c) {
+			t.Errorf("%q is not a credential read", c)
+		}
+	}
+}

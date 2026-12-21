@@ -122,3 +122,23 @@ func FuzzNoLeak(f *testing.F) {
 		}
 	})
 }
+
+// base64 output wraps at 76 columns; a long secret split by the wrap must still be masked.
+func TestMaskWrappedBase64(t *testing.T) {
+	r := New()
+	secret := "-----BEGIN KEY----- this is a long private value that spans lines 0123456789"
+	r.Add(secret)
+	enc := base64.StdEncoding.EncodeToString([]byte(secret))
+	var wrapped strings.Builder
+	for i := 0; i < len(enc); i += 76 {
+		end := i + 76
+		if end > len(enc) {
+			end = len(enc)
+		}
+		wrapped.WriteString(enc[i:end] + "\n")
+	}
+	out := r.Mask(wrapped.String())
+	if strings.Contains(out, enc[:20]) || !strings.Contains(out, Mask) {
+		t.Fatalf("wrapped base64 not masked: %q", out)
+	}
+}
