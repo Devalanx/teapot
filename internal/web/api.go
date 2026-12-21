@@ -265,6 +265,18 @@ func (s *Server) handleAllow(w http.ResponseWriter, r *http.Request) {
 	ok(w)
 }
 
+func (s *Server) handleAPISetup(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Service, Env, Host, Mode, Key, Secret, Value, Access string }
+	if !decode(w, r, &b) {
+		return
+	}
+	if err := s.eng.SetupAPI(b.Service, b.Env, b.Host, b.Mode, b.Key, b.Secret, b.Value, b.Access); err != nil {
+		httpErr(w, err)
+		return
+	}
+	ok(w)
+}
+
 func (s *Server) handleAccess(w http.ResponseWriter, r *http.Request) {
 	var b struct{ Service, Env, Access string }
 	if !decode(w, r, &b) {
@@ -305,7 +317,7 @@ func (s *Server) handleNeedDismiss(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
-	s.eng.DismissNeed(engine.Need(b))
+	s.eng.DeclineNeed(engine.Need(b)) // the user's "no": the agent's call ends with a refusal
 	ok(w)
 }
 

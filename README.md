@@ -80,6 +80,8 @@ Teapot sits between the agent and your infrastructure.
 
 ### APIs, with the auth handled
 - Authenticated HTTP calls with your token, key or login applied automatically.
+- A new API is added the same way as a server: the agent calls it, Teapot's window
+  asks you for the host, auth type and token, and the agent's call carries on.
 - Secrets are only ever sent to the hosts you allow — redirects are never followed
   with a secret attached, and SSH logins can never be sent over HTTP.
 - Login flows that mint short-lived tokens run on their own — the agent just calls
@@ -207,7 +209,8 @@ server and fuzz tests for masking and command classification).
 
 **Coming next**
 - [ ] One shared Teapot process — approvals and setup prompts reach you in any window
-- [ ] APIs with the same guided setup and per-user access as SSH
+- [x] APIs with the same guided setup as SSH
+- [ ] Per-user access for APIs
 - [ ] Permissions per agent and project — who may use which server, user or command
 - [ ] Environment tags (e.g. `customer-x`, `eu`)
 - [ ] Database access — safe queries on Postgres and MySQL

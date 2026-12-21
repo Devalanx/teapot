@@ -32,7 +32,7 @@ import (
 // URL hash; never sent to the server.
 func FocusFragment(n engine.Need) string {
 	detail := n.Secret
-	if n.Kind == "host" || n.Kind == "ssh" {
+	if n.Kind == "host" || n.Kind == "ssh" || n.Kind == "api" {
 		detail = n.Host
 	}
 	parts := []string{n.Kind, n.Service, n.Env, detail}
@@ -136,6 +136,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/activity", s.guard(s.handleActivity))
 	s.mux.HandleFunc("POST /api/secret", s.guard(s.handleSecret))
 	s.mux.HandleFunc("POST /api/allow", s.guard(s.handleAllow))
+	s.mux.HandleFunc("POST /api/api-setup", s.guard(s.handleAPISetup))
 	s.mux.HandleFunc("POST /api/access", s.guard(s.handleAccess))
 	s.mux.HandleFunc("POST /api/auth", s.guard(s.handleAuth))
 	s.mux.HandleFunc("POST /api/clear-needs", s.guard(s.handleClearNeeds))

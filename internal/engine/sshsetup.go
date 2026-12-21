@@ -45,8 +45,15 @@ func (e *Engine) RequestSSHSetup(ctx context.Context, host, service, env string)
 		}
 	}
 	nd := Need{Kind: "ssh", Service: r.Service, Env: r.Env, Host: need, Code: "setup " + host}
+	if e.Declined(nd) {
+		return &SSHResult{Decision: "deny", Service: r.Service, Env: r.Env, Message: declinedMsg("server " + need)}, nil
+	}
 	e.recordNeed(nd)
-	if !e.waitFor(ctx, func() bool { _, ok := ready(); return ok }) {
+	waited := e.waitFor(ctx, func() bool { _, ok := ready(); return ok || e.Declined(nd) })
+	if e.Declined(nd) {
+		return &SSHResult{Decision: "deny", Service: r.Service, Env: r.Env, Message: declinedMsg("server " + need)}, nil
+	}
+	if !waited {
 		return &SSHResult{Decision: "setup", Service: r.Service, Env: r.Env,
 			Message: "The Teapot window is open for the user to add this server (login user, key or password, access). " +
 				"Tell them to finish it there, then call ssh_setup again (or just run ssh_exec)."}, nil

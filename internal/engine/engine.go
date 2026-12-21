@@ -70,8 +70,9 @@ type Engine struct {
 	resMu   sync.Mutex
 	results map[string]result // paged outputs, see results.go
 
-	needMu sync.Mutex
-	needs  []Need
+	needMu   sync.Mutex
+	needs    []Need
+	declined map[string]time.Time // need key → until when the user's "no" stands
 
 	pendMu     sync.Mutex
 	pendings   []Pending
@@ -119,6 +120,43 @@ func New(cfg Config) *Engine {
 
 // DismissNeed removes one pending need (its waiting call then times out / the
 // agent gets a setup/deny answer). Matching ignores Code.
+// declineFor is how long a declined request stays declined: the agent's retries
+// get an immediate "the user declined" instead of re-opening the window.
+const declineFor = 30 * time.Minute
+
+func needKey(n Need) string {
+	return n.Kind + "\x00" + n.Service + "\x00" + n.Env + "\x00" + n.Host + "\x00" + n.Secret
+}
+
+// DeclineNeed is the user's "no": the request leaves the window, the agent's waiting
+// call ends at once with a refusal, and the same request is refused for a while.
+func (e *Engine) DeclineNeed(n Need) {
+	e.DismissNeed(n)
+	e.needMu.Lock()
+	if e.declined == nil {
+		e.declined = map[string]time.Time{}
+	}
+	e.declined[needKey(n)] = e.now().Add(declineFor)
+	e.needMu.Unlock()
+}
+
+// Declined reports whether the user declined this request recently.
+func (e *Engine) Declined(n Need) bool {
+	e.needMu.Lock()
+	defer e.needMu.Unlock()
+	until, ok := e.declined[needKey(n)]
+	if ok && !e.now().Before(until) {
+		delete(e.declined, needKey(n))
+		return false
+	}
+	return ok
+}
+
+// declinedMsg tells the agent not to push.
+func declinedMsg(what string) string {
+	return "The user declined to give access (" + what + "). Don't retry or work around it — ask the user if you think it's needed."
+}
+
 func (e *Engine) DismissNeed(n Need) {
 	e.needMu.Lock()
 	defer e.needMu.Unlock()
@@ -133,6 +171,9 @@ func (e *Engine) DismissNeed(n Need) {
 
 // recordNeed stores a pending setup need (deduped) and notifies the front end.
 func (e *Engine) recordNeed(n Need) {
+	if e.Declined(n) {
+		return // the user said no: don't bring the window up again
+	}
 	// Same question (ignoring which command asked it) = one form, and the window
 	// is only brought up the first time — a retrying agent must not keep popping it.
 	e.needMu.Lock()
@@ -385,6 +426,67 @@ func (e *Engine) SetAuth(service, mode, key, secret string) error {
 	return e.store.SetServiceAuth(service, &store.Injection{Mode: mode, Key: key, Secret: secret})
 }
 
+// SetupAPI answers an "api" need in one step: allow the host, store the token and
+// make it the service's auth (mode "none" for an API without auth), and set the
+// access level ("" keeps it). The agent's waiting call then goes on.
+func (e *Engine) SetupAPI(service, env, host, mode, key, secret, value, access string) error {
+	if strings.TrimSpace(host) == "" {
+		return errors.New("host is required")
+	}
+	var acc policy.Access
+	if access != "" {
+		a, ok := policy.ParseAccess(access)
+		if !ok {
+			return fmt.Errorf("bad access level %q", access)
+		}
+		acc = a
+	}
+	switch mode {
+	case "none":
+	case "bearer", "basic", "header", "query":
+		if secret == "" {
+			secret = "API_TOKEN"
+		}
+		if sshOnly(secret) {
+			return fmt.Errorf("%s is an SSH secret and can't be sent to an API", secret)
+		}
+		if value == "" {
+			return errors.New("paste the token or password")
+		}
+		if (mode == "header" || mode == "query") && strings.TrimSpace(key) == "" {
+			return fmt.Errorf("%s auth needs a name (header name or query parameter)", mode)
+		}
+	default:
+		return fmt.Errorf("unknown auth mode %q", mode)
+	}
+	if err := e.AllowHost(service, env, strings.TrimSpace(host)); err != nil {
+		return err
+	}
+	if mode != "none" {
+		if err := e.SetSecret(service, env, secret, value); err != nil {
+			return err
+		}
+		if err := e.SetAuth(service, mode, key, secret); err != nil {
+			return err
+		}
+	}
+	if access != "" {
+		if err := e.SetAccess(service, env, acc); err != nil {
+			return err
+		}
+	}
+	e.needMu.Lock()
+	out := e.needs[:0]
+	for _, x := range e.needs {
+		if !(x.Kind == "api" && x.Service == service && x.Env == env) {
+			out = append(out, x)
+		}
+	}
+	e.needs = out
+	e.needMu.Unlock()
+	return nil
+}
+
 // ClearAuth removes a service's default auth.
 func (e *Engine) ClearAuth(service string) error { return e.store.SetServiceAuth(service, nil) }
 
@@ -473,24 +575,83 @@ type CallResult struct {
 }
 
 // Call runs an agent request through the full gate. It never returns a secret
-// value; the body is redacted and capped.
+// value; the body is redacted and capped. When the human must set something up
+// (the API itself, a host, a secret), Teapot's window opens and the call waits for
+// them, then runs; a decline ends it with a refusal.
 func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
+	if e.wait > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.wait) // one budget for every prompt this call raises
+		defer cancel()
+	}
+	r.Injections = append([]store.Injection(nil), r.Injections...) // callOnce may append; don't touch the caller's slice
+	for {
+		res, needs, err := e.callOnce(ctx, r)
+		if err != nil || len(needs) == 0 {
+			return res, err
+		}
+		pending := func() bool {
+			for _, n := range needs {
+				if e.hasNeed(n) && !e.Declined(n) {
+					return true
+				}
+			}
+			return false
+		}
+		if !e.waitFor(ctx, func() bool { return !pending() }) {
+			return e.logged(r, res.Host, res, false), nil // still waiting on the human
+		}
+		for _, n := range needs {
+			if e.Declined(n) {
+				what := n.Host
+				if n.Kind == "secret" {
+					what = n.Secret
+				}
+				return e.logged(r, res.Host, &CallResult{Decision: "deny", Host: res.Host,
+					Message: declinedMsg(what + " for " + r.Service + "/" + r.Env)}, false), nil
+			}
+		}
+		// answered: run again with what the human set up
+	}
+}
+
+// hasNeed reports whether n is still waiting in the window.
+func (e *Engine) hasNeed(n Need) bool {
+	e.needMu.Lock()
+	defer e.needMu.Unlock()
+	for _, x := range e.needs {
+		if needKey(x) == needKey(n) {
+			return true
+		}
+	}
+	return false
+}
+
+// unconfigured: nothing tells Teapot how to reach or authenticate this API yet.
+func unconfigured(svc *store.Service, env store.Env, r CallRequest) bool {
+	return len(env.Hosts) == 0 && len(r.Injections) == 0 && (svc == nil || (svc.Auth == nil && svc.Flow == nil))
+}
+
+// callOnce is one pass through the gate. Needs, when returned, are what the human
+// must answer before the call can go on; res is then the not-yet-logged answer for
+// the agent if they don't.
+func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Need, error) {
 	if strings.TrimSpace(r.Code) == "" {
-		return nil, errors.New("code is required")
+		return nil, nil, errors.New("code is required")
 	}
 	if strings.TrimSpace(r.URL) == "" {
-		return nil, errors.New("url is required")
+		return nil, nil, errors.New("url is required")
 	}
 	if _, err := e.EnsureService(r.Service); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	svc, _ := e.store.GetService(r.Service)
 	env, ok := e.store.GetEnv(r.Service, r.Env)
 	if !ok {
-		return nil, fmt.Errorf("environment %q not found for service %q", r.Env, r.Service)
+		return nil, nil, fmt.Errorf("environment %q not found for service %q", r.Env, r.Service)
 	}
 	if env.Disabled {
-		return e.deny(r, fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)), nil
+		return e.deny(r, fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)), nil, nil
 	}
 
 	// Auto-auth: if the agent didn't pass injections, apply the service's configured
@@ -505,6 +666,20 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 	// Exception: whenever a secret will be injected, the allowlist applies at every
 	// level — access decides approval, never where a secret may be sent.
 	host, _ := guard.HostAllowed(r.URL, nil) // parse the target host (for logging/needs)
+
+	// A new API: nothing says where it lives or how it authenticates. Teapot's window
+	// asks the human for both (host, auth, token) and the call waits.
+	if unconfigured(svc, env, r) && !r.IsAuth {
+		n := Need{Kind: "api", Service: r.Service, Env: r.Env, Host: host, Code: r.Code}
+		if e.Declined(n) {
+			return e.deny(r, declinedMsg("API "+host+" for "+r.Service+"/"+r.Env)), nil, nil
+		}
+		e.recordNeed(n)
+		return &CallResult{Decision: "setup", Host: host,
+				Message: fmt.Sprintf("%s/%s isn't set up yet. Teapot opened its window for the user to add it (host, auth, token). Tell them, then retry the same call.", r.Service, r.Env)},
+			[]Need{n}, nil
+	}
+
 	usesSecret := len(r.Injections) > 0 || (!r.IsAuth && svc != nil && svc.Flow != nil)
 	if (env.Access != policy.Open && env.Access != policy.Full) || usesSecret {
 		if len(env.Hosts) == 0 {
@@ -512,11 +687,17 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 			for _, in := range r.Injections {
 				sent = append(sent, in.Secret)
 			}
-			e.recordNeed(Need{Kind: "host", Service: r.Service, Env: r.Env, Host: host, Code: r.Code, Secrets: sent})
-			return e.deny(r, fmt.Sprintf("no allowed host configured for %s/%s — allow %q in Teapot, then retry", r.Service, r.Env, host)), nil
+			hn := Need{Kind: "host", Service: r.Service, Env: r.Env, Host: host, Code: r.Code, Secrets: sent}
+			if e.Declined(hn) {
+				return e.deny(r, declinedMsg("host "+host+" for "+r.Service+"/"+r.Env)), nil, nil
+			}
+			e.recordNeed(hn)
+			return &CallResult{Decision: "setup", Host: host,
+					Message: fmt.Sprintf("no allowed host configured for %s/%s — the user was asked to allow %q in Teapot; retry after they do", r.Service, r.Env, host)},
+				[]Need{hn}, nil
 		}
 		if _, ok := guard.HostAllowed(r.URL, env.Hosts); !ok {
-			return e.deny(r, fmt.Sprintf("host %q is not allowed for %s/%s", host, r.Service, r.Env)), nil
+			return e.deny(r, fmt.Sprintf("host %q is not allowed for %s/%s", host, r.Service, r.Env)), nil, nil
 		}
 	}
 
@@ -525,13 +706,19 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 	effect := policy.EffectForMethod(r.Method)
 	switch policy.Decide(env.Access, effect) {
 	case policy.Deny:
-		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the environment's access level forbids this call"}, false), nil
+		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the environment's access level forbids this call"}, false), nil, nil
 	case policy.AskHuman:
 		key := httpApprovalCode(r)
 		if !e.consumeApproval(r.Service, r.Env, key) {
 			pid := e.recordPending(r, host, key)
-			return e.logged(r, host, &CallResult{Decision: "ask", Host: host, PendingID: pid,
-				Message: "approval needed — approve it in Teapot, then retry"}, false), nil
+			approved, denied := e.waitApproval(ctx, r.Service, r.Env, key, pid)
+			if denied {
+				return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the user denied this call"}, false), nil, nil
+			}
+			if !approved {
+				return e.logged(r, host, &CallResult{Decision: "ask", Host: host, PendingID: pid,
+					Message: "waiting for the user to approve this call in Teapot — retry the same call after they approve"}, false), nil, nil
+			}
 		}
 		// approved → fall through and run it
 	}
@@ -546,7 +733,7 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 			// Generic message + a need so the UI opens for the human to fix credentials.
 			e.recordNeed(Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: authTokenName, Code: r.Code})
 			return e.logged(r, host, &CallResult{Decision: "deny", Host: host,
-				Message: fmt.Sprintf("auth failed for %s — check its credentials in Teapot, then retry", r.Service)}, false), nil
+				Message: fmt.Sprintf("auth failed for %s — check its credentials in Teapot, then retry", r.Service)}, false), nil, nil
 		}
 		r.Injections = append(r.Injections, store.Injection{Mode: "bearer", Secret: authTokenName})
 		usedFlow = true
@@ -555,15 +742,22 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 	// Missing-secret check: record a need (so the UI can open) and return a clean
 	// deny with guidance, rather than erroring. The agent tells the human to add it.
 	var missing []string
+	var asked []Need
 	for _, in := range r.Injections {
 		if !e.vault.Has(r.Service, r.Env, in.Secret) || e.store.IsSecretDisabled(r.Service, r.Env, in.Secret) {
+			n := Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: in.Secret, Code: r.Code}
+			if e.Declined(n) {
+				return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: declinedMsg(in.Secret + " for " + r.Service + "/" + r.Env)}, false), nil, nil
+			}
 			missing = append(missing, in.Secret)
-			e.recordNeed(Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: in.Secret, Code: r.Code})
+			asked = append(asked, n)
+			e.recordNeed(n)
 		}
 	}
 	if len(missing) > 0 {
-		return e.logged(r, host, &CallResult{Decision: "deny", Host: host,
-			Message: fmt.Sprintf("secret(s) %v not set for %s/%s — add them in Teapot, then retry", missing, r.Service, r.Env)}, false), nil
+		return &CallResult{Decision: "setup", Host: host,
+				Message: fmt.Sprintf("secret(s) %v not set for %s/%s — the user was asked to enter them in Teapot; retry after they do", missing, r.Service, r.Env)},
+			asked, nil
 	}
 
 	// Build + inject + send. Factored into a closure so an auth-flow 401 can re-mint
@@ -581,7 +775,7 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 
 	resp, err := send()
 	if err != nil {
-		return e.logged(r, host, &CallResult{Decision: "allow", Host: host, Message: "transport error: " + err.Error()}, false), nil
+		return e.logged(r, host, &CallResult{Decision: "allow", Host: host, Message: "transport error: " + err.Error()}, false), nil, nil
 	}
 
 	// A 401 on an auto-authenticated call means the cached token went stale. Drop it,
@@ -599,7 +793,7 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 
 	// An is_auth call captures its token into the vault and returns NOTHING sensitive.
 	if r.IsAuth {
-		return e.captureAuthToken(r, host, resp, success), nil
+		return e.captureAuthToken(r, host, resp, success), nil, nil
 	}
 
 	body := e.red.Mask(string(resp.Body))
@@ -610,7 +804,7 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 		Decision: "allow", Status: resp.Status, Host: host,
 		Headers: e.maskHeaders(resp.Headers), Body: body,
 	}
-	return e.logged(r, host, res, success), nil
+	return e.logged(r, host, res, success), nil, nil
 }
 
 // ensureToken makes sure a live token is cached for service/env, minting one by
