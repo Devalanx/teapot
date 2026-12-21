@@ -740,7 +740,13 @@ func (e *Engine) inject(out *httpexec.Request, service, env string, injs []store
 			// The injected credential is base64(user:pass), which the redactor doesn't
 			// know from the raw secret alone — register it so an echoed Authorization
 			// header is masked on the way back.
-			blob := base64.StdEncoding.EncodeToString([]byte(in.Key + ":" + val))
+			// No key = the secret is a token sent as the username with an empty
+			// password (SonarQube, GitLab and others: curl -u TOKEN:).
+			cred := in.Key + ":" + val
+			if in.Key == "" {
+				cred = val + ":"
+			}
+			blob := base64.StdEncoding.EncodeToString([]byte(cred))
 			e.red.Add(blob)
 			out.Headers["Authorization"] = "Basic " + blob
 		case "header":

@@ -236,7 +236,16 @@ func cmdAuth(args []string) error {
 			return fmt.Errorf("usage: teapot auth %s bearer <SECRET>", service)
 		}
 		secret = args[2]
-	case "basic", "header", "query":
+	case "basic":
+		switch len(args) {
+		case 3: // token as the username, empty password (curl -u TOKEN:)
+			secret = args[2]
+		case 4:
+			key, secret = args[2], args[3]
+		default:
+			return fmt.Errorf("usage: teapot auth %s basic [username] <SECRET>  (no username: the secret is a token sent as the username)", service)
+		}
+	case "header", "query":
 		if len(args) < 4 {
 			return fmt.Errorf("usage: teapot auth %s %s <key> <SECRET>", service, mode)
 		}
