@@ -505,7 +505,7 @@ func cmdMCP(_ []string) error {
 		}
 		lastOpen = time.Now()
 		_ = web.OpenApp(ui.LaunchURL() + web.FocusFragment(n)) // open the app focused on the blocked item
-	}, 5*time.Minute) // the agent's call waits while the human acts in the window (setup forms take a while)
+	}, time.Minute) // the agent's call waits up to a minute for the human; after that it gets "setup"/"ask" and retries
 	if err != nil {
 		return err
 	}

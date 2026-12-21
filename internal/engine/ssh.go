@@ -178,6 +178,9 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			host = r.User + "@" + host
 		}
 		need := Need{Kind: "ssh", Service: r.Service, Env: r.Env, Host: host, Code: e.sshCode(r)}
+		if e.Declined(need) {
+			return e.sshLog(r, "", &SSHResult{Decision: "deny", Message: declinedMsg("server " + host)}), nil
+		}
 		e.recordNeed(need)
 		ready := func() bool {
 			nr, ok := e.sshReady(orig)
@@ -186,12 +189,15 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			}
 			return ok
 		}
-		if !e.waitFor(ctx, ready) {
+		if !e.waitFor(ctx, func() bool { return e.Declined(need) || ready() }) {
 			return e.sshLog(r, "", &SSHResult{Decision: "setup",
 				Message: fmt.Sprintf("%s/%s is not set up yet. Teapot opened its window for the user to add this server (host, user, key or password). "+
 					"Tell the user, and call again with the same arguments once they've saved it.", r.Service, r.Env)}), nil
 		}
-		e.DismissNeed(need) // answered (a timed-out one stays so the user can finish; × dismisses it)
+		if e.Declined(need) {
+			return e.sshLog(r, "", &SSHResult{Decision: "deny", Message: declinedMsg("server " + host)}), nil
+		}
+		e.DismissNeed(need) // answered (a timed-out one stays so the user can finish; Decline refuses it)
 		env, _ = e.store.GetEnv(r.Service, r.Env)
 	}
 	target := env.SSH.User + "@" + env.SSH.Addr
@@ -253,10 +259,29 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 	// Credentials and stdin secrets. Missing ones open the Teapot window and wait.
 	missing := e.sshMissing(r.Service, r.Env, refs)
 	if len(missing) > 0 {
+		var asked []Need
 		for _, m := range missing {
-			e.recordNeed(Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: m, Code: e.sshCode(r)})
+			asked = append(asked, Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: m, Code: e.sshCode(r)})
 		}
-		if !e.waitFor(ctx, func() bool { return len(e.sshMissing(r.Service, r.Env, refs)) == 0 }) {
+		anyDeclined := func() string {
+			for _, n := range asked {
+				if e.Declined(n) {
+					return n.Secret
+				}
+			}
+			return ""
+		}
+		if d := anyDeclined(); d != "" {
+			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: declinedMsg(d + " for " + r.Service + "/" + r.Env)}), nil
+		}
+		for _, n := range asked {
+			e.recordNeed(n)
+		}
+		ok := e.waitFor(ctx, func() bool { return anyDeclined() != "" || len(e.sshMissing(r.Service, r.Env, refs)) == 0 })
+		if d := anyDeclined(); d != "" {
+			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: declinedMsg(d + " for " + r.Service + "/" + r.Env)}), nil
+		}
+		if !ok {
 			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
 				Message: fmt.Sprintf("secret(s) %v not set for %s/%s — the user was asked to enter them in Teapot; retry after they do", missing, r.Service, r.Env)}), nil
 		}

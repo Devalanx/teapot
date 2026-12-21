@@ -93,8 +93,8 @@ func TestNeedsSurfacedAndClearedOnSet(t *testing.T) {
 	r := do(t, ts, s.token, "GET", "/api/state", nil)
 	var st stateDTO
 	json.NewDecoder(r.Body).Decode(&st)
-	if len(st.Needs) != 1 || st.Needs[0].Kind != "host" {
-		t.Fatalf("host need not surfaced: %+v", st.Needs)
+	if len(st.Needs) != 1 || st.Needs[0].Kind != "api" {
+		t.Fatalf("api setup need not surfaced: %+v", st.Needs)
 	}
 	// allowing the host clears needs
 	do(t, ts, s.token, "POST", "/api/allow", map[string]string{"service": "jira", "env": "prod", "host": "api.acme.com"})

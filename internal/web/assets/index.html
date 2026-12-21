@@ -243,9 +243,10 @@ function renderBanner(){
   const el=document.getElementById('banner'); const parts=[];
   STATE.needs.forEach(n=>{
     if(n.kind==='secret'){ const id=niId(n.service,n.env,n.secret);
-      parts.push(`<div class="item" data-f="secret|${esc(n.service)}|${esc(n.env)}|${esc(n.secret)}"><span><b>Enter the secret</b> <span class="mono">${esc(n.secret)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> — paste its value to unblock the agent.</span>${n.secret==='SSH_KEY'?`<textarea id="${id}" rows="3" placeholder="paste the private key (PEM)" style="flex:1;min-width:170px;font:12px monospace"></textarea>`:`<input id="${id}" type="password" placeholder="paste ${esc(n.secret)} value" style="flex:1;min-width:170px">`}<button class="go" onclick="saveNeed('${js(n.service)}','${js(n.env)}','${js(n.secret)}','${js(id)}')">Save &amp; resume</button></div>`); }
+      parts.push(`<div class="item" data-f="secret|${esc(n.service)}|${esc(n.env)}|${esc(n.secret)}"><span><b>Enter the secret</b> <span class="mono">${esc(n.secret)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> — paste its value to unblock the agent.</span>${n.secret==='SSH_KEY'?`<textarea id="${id}" rows="3" placeholder="paste the private key (PEM)" style="flex:1;min-width:170px;font:12px monospace"></textarea>`:`<input id="${id}" type="password" placeholder="paste ${esc(n.secret)} value" style="flex:1;min-width:170px">`}<button class="go" onclick="saveNeed('${js(n.service)}','${js(n.env)}','${js(n.secret)}','${js(id)}')">Save &amp; resume</button><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'secret',service:'${js(n.service)}',env:'${js(n.env)}',secret:'${js(n.secret)}'})">Decline</button></div>`); }
     else if(n.kind==='ssh'){ parts.push(sshForm(n)); }
-    else if(n.kind==='host'){ parts.push(`<div class="item" data-f="host|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}"><span><b>Allow the host</b> <span class="mono">${esc(n.host)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> so the agent may reach it.${(()=>{ const sv=svc(n.service), en=sv&&sv.envs.find(e=>e.name===n.env), all=en?en.secrets.map(x=>x.name):[]; const now=(n.secrets||[]); return now.length||all.length?`<br><span class="mut">This call sends: <b class="mono">${esc(now.join(', ')||'no secret')}</b>${all.length?` · once allowed, any secret of ${esc(n.env)} may be sent there: <span class="mono">${esc(all.join(', '))}</span>`:''}</span>`:''; })()}</span><button class="go" onclick="allow('${js(n.service)}','${js(n.env)}','${js(n.host)}')">Allow &amp; resume</button></div>`); }
+    else if(n.kind==='api'){ parts.push(apiForm(n)); }
+    else if(n.kind==='host'){ parts.push(`<div class="item" data-f="host|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}"><span><b>Allow the host</b> <span class="mono">${esc(n.host)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> so the agent may reach it.${(()=>{ const sv=svc(n.service), en=sv&&sv.envs.find(e=>e.name===n.env), all=en?en.secrets.map(x=>x.name):[]; const now=(n.secrets||[]); return now.length||all.length?`<br><span class="mut">This call sends: <b class="mono">${esc(now.join(', ')||'no secret')}</b>${all.length?` · once allowed, any secret of ${esc(n.env)} may be sent there: <span class="mono">${esc(all.join(', '))}</span>`:''}</span>`:''; })()}</span><button class="go" onclick="allow('${js(n.service)}','${js(n.env)}','${js(n.host)}')">Allow &amp; resume</button><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'host',service:'${js(n.service)}',env:'${js(n.env)}',host:'${js(n.host)}'})">Decline</button></div>`); }
   });
   STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'?` <span class="mono">${esc(p.code.replace(/^ssh: /,''))}</span>`:''}</span><button class="go" onclick="approve(${num(p.id)},'once')">Approve once</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button></div>`));
   // Rebuild only when the needs/approvals change (the 3 s poll must never reset a
@@ -257,6 +258,7 @@ function renderBanner(){
     el.innerHTML = parts.length ? `<div class="card banner"><h3>Teapot needs you to continue</h3>${parts.join('')}</div>` : '';
     STATE.needs.filter(n=>n.kind==='ssh').forEach(n=>sshLoadKeys(niId(n.service,n.env,'ssh'), true));
     for(const id in kept){ const f=document.getElementById(id); if(!f) continue; if('c' in kept[id]) f.checked=kept[id].c; else f.value=kept[id].v; }
+    STATE.needs.filter(n=>n.kind==='api').forEach(n=>apiMode(niId(n.service,n.env,'api')));
     el.querySelectorAll('[data-for-input]').forEach(b=>{ const h=document.getElementById(b.dataset.forInput); if(h) setPick(b.id,h.value); }); }
   applyFocus();
 }
@@ -350,7 +352,7 @@ function sshForm(n){
   const sudoHint = editing&&lg.has_sudo ? '•••••••• saved — type to replace' : 'optional — if different from the login password';
   const isKey = editing ? lg.auth==='key' : false;
   return `<div class="item" data-f="ssh|${esc(n.service)}|${esc(n.env||'')}|${esc(n.host||'')}" data-mode="${mode}" data-env="${esc(editing?n.env:'')}" data-haspw="${lg.has_password?1:''}" data-keyname="${esc(lg.key_name||'')}" style="display:block">
-  <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="eye" title="dismiss — the agent's request gets 'not set up'" onclick="dismissNeed({kind:'ssh',service:'${js(n.service)}',env:'${js(n.env||'')}',host:'${js(n.host||'')}'})">${XMARK}</button>`:''}</div>
+  <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="lt" title="Decline — the agent is told you refused and won't ask again for 30 minutes" onclick="dismissNeed({kind:'ssh',service:'${js(n.service)}',env:'${js(n.env||'')}',host:'${js(n.host||'')}'})">Decline</button>`:''}</div>
   <div style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:7px 10px;align-items:center;max-width:640px">
     <span class="mut">Name</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-svc" value="${esc(n.service||'')}" placeholder="e.g. web-prod or vpn" style="flex:1;min-width:0" ${srvLocked?'readonly':''} oninput="sshFieldOk(this)"><span class="mut">env</span>${envSel}</span>
     <span class="mut">Server</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(t.host||(pinned?splitHost(pinned.addr).host:''))}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sshKeyReset('${js(id)}');sshFieldOk(this)"><span class="mut">port</span><input id="${id}-port" value="${esc(t.port||(pinned?splitHost(pinned.addr).port:'')||'22')}" style="width:62px" inputmode="numeric" oninput="sshKeyReset('${js(id)}')"><button class="lt" onclick="sshFetchKey('${js(id)}')">Check host key</button></span>
@@ -374,7 +376,7 @@ function sshEnvPick(id){ const acc=document.getElementById(id+'-acc'), env=docum
   if(acc.dataset.touched || sshItem(id).dataset.mode==='edit') return;
   acc.value = env ? envAccess(env,'ssh') : 'guarded'; const btn=document.querySelector(`[data-for-input="${id}-acc"]`); if(btn) setPick(btn.id, acc.value); accDesc(id);
   sshMsg(id, env ? `Agent access set to the ${env} default for SSH (${acc.value}) — change it if needed.` : ''); }
-async function dismissNeed(n){ try{ await api('POST','/api/need-dismiss',n); }catch(e){ toast(e.message); return; } load(); }
+async function dismissNeed(n){ try{ await api('POST','/api/need-dismiss',n); }catch(e){ toast(e.message); return; } toast('Declined — the agent was told no'); load(); }
 function sshAddr(id){ // host[:port] for the API (the username goes separately)
   const h=document.getElementById(id+'-host').value.trim(), p=document.getElementById(id+'-port').value.trim()||'22';
   return (h.includes(':')?'['+h+']':h)+':'+p;
@@ -601,6 +603,32 @@ async function unsetCell(name,env){ try{ await api('POST','/api/secret-unset',{s
 async function deleteSecretRow(name){ try{ await api('POST','/api/secret-delete',{service:CUR,name}); }catch(e){ toast(e.message); return; } if(EXTRA[CUR]) EXTRA[CUR]=EXTRA[CUR].filter(n=>n!==name); Object.keys(REVEALED).forEach(k=>{ if(k.endsWith('|'+name)) delete REVEALED[k]; }); toast(name+' deleted'); load(); }
 async function removeHost(env,host){ try{ await api('POST','/api/remove-host',{service:CUR,env,host}); }catch(e){ toast(e.message); return; } toast('removed '+host); load(); }
 async function saveNeed(s,e,n,id){ const v=document.getElementById(id).value; if(!v)return; await api('POST','/api/secret',{service:s,env:e,name:n,value:v}); toast(n+' saved — the agent can retry'); load(); }
+// New API: one form for where it lives, how it authenticates, and the token.
+function apiForm(n){ const id=niId(n.service,n.env,'api'), acc=envAccess(n.env,'api');
+  const opt=(v,t,sel)=>`<option value="${esc(v)}"${sel?' selected':''}>${esc(t)}</option>`;
+  return `<div class="item" data-f="api|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}" style="flex-wrap:wrap;align-items:flex-start">
+  <div style="flex-basis:100%;display:flex;gap:10px"><span style="flex:1"><b>Add the API</b> <span class="mono">${esc(n.host)}</span> as <b>${esc(n.service)} / ${esc(n.env)}</b> — the agent's call waits. Teapot adds the token to each request; the agent never sees it.</span><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'api',service:'${js(n.service)}',env:'${js(n.env)}',host:'${js(n.host)}'})">Decline</button></div>
+  <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center;flex:1;min-width:260px;max-width:560px">
+    <label for="${id}-host">Host</label><input id="${id}-host" class="mono" value="${esc(n.host)}" title="the only host the token may be sent to (*.example.com allows subdomains)">
+    <label for="${id}-mode">Auth</label><select id="${id}-mode" onchange="apiMode('${js(id)}')">${opt('bearer','Bearer token (Authorization: Bearer …)',1)}${opt('basic','Basic auth')}${opt('header','Custom header (e.g. X-API-Key)')}${opt('query','Query parameter (e.g. ?api_key=…)')}${opt('none','No auth')}</select>
+    <label for="${id}-key" id="${id}-keyl">Name</label><input id="${id}-key" class="mono">
+    <label for="${id}-val" id="${id}-vall">Token</label><input id="${id}-val" type="password" autocomplete="off" placeholder="paste the token">
+    <label for="${id}-sec" id="${id}-secl">Saved as</label><input id="${id}-sec" class="mono" value="API_TOKEN" title="the secret's name — the agent sees only this">
+    <label for="${id}-acc">Access</label><select id="${id}-acc">${ACCESS.map(a=>opt(a.v,a.name+' — '+a.label,a.v===acc)).join('')}</select>
+  </div>
+  <div style="flex-basis:100%;margin-top:8px"><button class="go" onclick="saveAPI('${js(n.service)}','${js(n.env)}','${js(id)}')">Save &amp; resume</button></div></div>`; }
+function apiMode(id){ const m=document.getElementById(id+'-mode').value, show=(k,on)=>['','l'].forEach(x=>{ const f=document.getElementById(id+'-'+k+x); if(f) f.style.display=on?'':'none'; });
+  show('key', m==='basic'||m==='header'||m==='query'); show('val', m!=='none'); show('sec', m!=='none');
+  const k=document.getElementById(id+'-key'), kl=document.getElementById(id+'-keyl'), vl=document.getElementById(id+'-vall');
+  kl.textContent = m==='basic'?'Username':m==='header'?'Header':'Parameter';
+  k.placeholder = m==='basic'?'leave empty to send the token as the username':m==='header'?'X-API-Key':'api_key';
+  vl.textContent = m==='basic'?'Password / token':'Token'; }
+async function saveAPI(s,e,id){ const g=k=>document.getElementById(id+'-'+k).value.trim();
+  const b={service:s,env:e,host:g('host'),mode:g('mode'),key:g('key'),secret:g('sec'),value:document.getElementById(id+'-val').value,access:g('acc')};
+  if(b.mode!=='none'&&b.mode!=='basic'&&b.mode!=='bearer'&&!b.key){ toast('Enter the '+(b.mode==='header'?'header name':'parameter name')); return; }
+  if(b.mode!=='none'&&!b.value){ toast('Paste the token'); return; }
+  try{ await api('POST','/api/api-setup',b); }catch(err){ toast(err.message); return; }
+  toast(s+' added — the agent\'s call continues'); load(); }
 async function allow(s,e,h){ await api('POST','/api/allow',{service:s,env:e,host:h}); toast('allowed '+h); load(); }
 
 function renderAccess(){

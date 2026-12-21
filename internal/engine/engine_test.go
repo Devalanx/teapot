@@ -258,7 +258,7 @@ func TestEmptyAllowlistBlocksAgent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Decision != "deny" || !strings.Contains(res.Message, "no allowed host") {
+	if res.Decision != "setup" || !strings.Contains(res.Message, "isn't set up") {
 		t.Fatalf("empty allowlist must block: %+v", res)
 	}
 }
@@ -320,7 +320,7 @@ func TestMissingSecretDeniesAndRecordsNeed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Decision != "deny" || !strings.Contains(res.Message, "not set") {
+	if res.Decision != "setup" || !strings.Contains(res.Message, "not set") {
 		t.Fatalf("missing secret should deny with guidance, got %+v", res)
 	}
 	needs := e.Needs()
@@ -336,7 +336,8 @@ func TestHostNeedAndOnNeedCallback(t *testing.T) {
 	e := New(Config{Store: store.NewMemory(), Vault: v, Redactor: red, Executor: httpexec.New(),
 		OnNeed: func(n Need) { fired = append(fired, n) }})
 	e.EnsureService("x") // seeded envs, empty allowlists
-	e.Call(context.Background(), CallRequest{Code: "x.y", Service: "x", Env: "prod", Method: "GET", URL: "https://api.acme.com/v1"})
+	e.Call(context.Background(), CallRequest{Code: "x.y", Service: "x", Env: "prod", Method: "GET", URL: "https://api.acme.com/v1",
+		Injections: []store.Injection{{Mode: "bearer", Secret: "TOK"}}}) // auth known, host not: a host need
 	needs := e.Needs()
 	if len(needs) != 1 || needs[0].Kind != "host" || needs[0].Host != "api.acme.com" {
 		t.Fatalf("expected a host need, got %+v", needs)
@@ -420,7 +421,7 @@ func TestDisabledEnvAndSecret(t *testing.T) {
 	e.SetSecretEnabled("x", "dev", "TOK", false)
 	r, _ = e.Call(context.Background(), CallRequest{Code: "x.y", Service: "x", Env: "dev", Method: "GET", URL: srv.URL,
 		Injections: []store.Injection{{Mode: "bearer", Secret: "TOK"}}})
-	if r.Decision != "deny" || !strings.Contains(r.Message, "not set") {
+	if r.Decision != "setup" || !strings.Contains(r.Message, "not set") {
 		t.Fatalf("disabled secret must block: %+v", r)
 	}
 	// reveal returns the value (human console)
