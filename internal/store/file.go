@@ -15,6 +15,8 @@ type snapshot struct {
 	NextID     int64               `json:"next_id"`
 	DisabledSc map[string]bool     `json:"disabled_secrets,omitempty"`
 	AlwaysOK   map[string]bool     `json:"always_approved,omitempty"`
+	Approvals  []ApprovalRecord    `json:"approvals,omitempty"`
+	ApprovalID int64               `json:"approval_next_id,omitempty"`
 	GlobalEnvs []GlobalEnv         `json:"environments,omitempty"`
 }
 
@@ -33,7 +35,8 @@ func (m *Memory) snapshot() snapshot {
 	for k, v := range m.alwaysOK {
 		ok[k] = v
 	}
-	return snapshot{Services: svc, Acts: append([]Activity(nil), m.acts...), NextID: m.nextID, DisabledSc: ds, AlwaysOK: ok, GlobalEnvs: m.globalEnvs}
+	return snapshot{Services: svc, Acts: append([]Activity(nil), m.acts...), NextID: m.nextID, DisabledSc: ds, AlwaysOK: ok, GlobalEnvs: m.globalEnvs,
+		Approvals: append([]ApprovalRecord(nil), m.approvals...), ApprovalID: m.approvalID}
 }
 
 func (m *Memory) restore(s snapshot) {
@@ -56,6 +59,7 @@ func (m *Memory) restore(s snapshot) {
 		m.alwaysOK = s.AlwaysOK
 	}
 	m.globalEnvs = s.GlobalEnvs
+	m.approvals, m.approvalID = s.Approvals, s.ApprovalID
 }
 
 // File is a JSON-file-backed Store: an in-memory Memory persisted to disk.
@@ -196,6 +200,9 @@ func (f *File) DeleteService(name string) error {
 }
 func (f *File) DeleteActivity(id int64) error {
 	return f.mutate(func() error { return f.Memory.DeleteActivity(id) })
+}
+func (f *File) AddApprovalRecord(r ApprovalRecord) error {
+	return f.mutate(func() error { return f.Memory.AddApprovalRecord(r) })
 }
 func (f *File) SetAlwaysApproved(key string, on bool) error {
 	return f.mutate(func() error { return f.Memory.SetAlwaysApproved(key, on) })

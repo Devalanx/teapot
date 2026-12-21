@@ -195,7 +195,7 @@ function esc(s){ return (s??'').toString().replace(/[&<>"']/g,c=>({'&':'&amp;','
 // js(): text for a '…' string inside an inline handler. Every char that HTML or JS
 // treats specially becomes a \uXXXX escape, so HTML-decoding the attribute can't
 // reintroduce a quote and the value can never close the string.
-function js(s){ return (s??'').toString().replace(/[\\'"&<>`$\n\r\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')); }
+function js(s){ return (s??'').toString().replace(/[\\'"&<>`$\u0000-\u001f\u007f\u2028\u2029]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0')); }
 function num(n){ return Number(n)||0; }
 function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',2400); }
 function svc(name){ return STATE.services.find(s=>s.name===name); }
@@ -651,21 +651,51 @@ async function delAct(id){ try{ await api('POST','/api/activity-delete',{id}); }
 async function copyCurl(id){ const t=await api('GET','/api/export/curl?id='+id); try{ await navigator.clipboard.writeText(t); }catch(e){} toast('curl copied — secret shown as {{NAME}}'); }
 function exportPostman(){ fetch('/api/export/postman',{headers:H}).then(r=>r.blob()).then(b=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download='teapot.postman_collection.json'; a.click(); toast('exported — secrets as {{variables}}'); }); }
 
+// Approvals tab: calls waiting now, then the history of every decision. The history
+// shell (filter + search) is built once so polling never wipes what the user typed.
+let APHIST=[], APF={d:'',q:''};
+const APLABEL={once:'Once',session:'This session',duration:'Timed',always:'Always',denied:'Denied',disabled:'Disabled'};
 function renderApprovals(){
   const el=document.getElementById('p-approvals');
-  if(!STATE.pendings.length){ el.innerHTML=`<div class="card mut">No calls waiting. A gated (ask) call appears here for you to approve.</div>`; return; }
-  el.innerHTML=STATE.pendings.map(p=>`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent wants to call</div>
-    <div class="mono" style="margin-bottom:12px">${esc(p.method)} ${esc(p.host)} — ${esc(p.service)} / ${esc(p.env)} <span class="mut">(${esc(p.code)})</span></div>
+  if(!el.querySelector('#ap-hist')) el.innerHTML=`<div id="ap-pend"></div>
+    <div class="card"><div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px"><b style="margin-right:auto">History</b>
+      <select id="ap-d" onchange="APF.d=this.value;drawApHist()"><option value="">All decisions</option><option value="active">Always — active</option><option value="always">Always</option><option value="session">This session</option><option value="duration">Timed</option><option value="once">Once</option><option value="denied">Denied</option><option value="disabled">Disabled</option></select>
+      <input id="ap-q" placeholder="Search commands — psql, redis-cli, mysql…" style="min-width:260px" oninput="APF.q=this.value;drawApHist()"></div>
+      <div id="ap-hist" class="tscroll tall"></div></div>`;
+  const pend=STATE.pendings.filter(p=>p.service===CUR), pe=document.getElementById('ap-pend');
+  const psig=JSON.stringify(pend); if(pe._sig!==psig){ pe._sig=psig;
+  pe.innerHTML=pend.length?pend.map(p=>`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent wants to run</div>
+    <div class="mono" style="margin-bottom:12px;word-break:break-all">${esc(apWhat(p))} <span class="mut">— ${esc(p.service)} / ${esc(p.env)}</span></div>
     <div class="row" style="gap:6px;flex-wrap:wrap">
       <button class="go" onclick="approve(${num(p.id)},'once')">Allow once</button>
       <button class="lt" onclick="approve(${num(p.id)},'session')">This session</button>
-      <button class="lt" onclick="approve(${num(p.id)},'always')">Always</button>
       <span style="display:inline-flex;gap:5px;align-items:center"><button class="lt" onclick="approveFor(${num(p.id)})">Allow for</button><input id="mins-${p.id}" type="number" value="30" min="1" style="width:58px">min</span>
+      <button class="lt" onclick="approve(${num(p.id)},'always')">Approve always…</button>
       <span style="flex:1"></span>
       <button class="lt" onclick="deny(${num(p.id)})">Deny</button>
-    </div></div>`).join('');
+    </div></div>`).join(''):`<div class="card mut">No calls waiting. A gated call appears here for you to approve.</div>`; }
+  api('GET','/api/approvals?service='+encodeURIComponent(CUR||'')).then(h=>{ const sig=JSON.stringify(h); if(sig===APHIST._sig) return; APHIST=h; APHIST._sig=sig; drawApHist(); }).catch(()=>{});
 }
-async function approve(id,scope){ await api('POST','/api/approve',{id,scope:scope||'once'}); toast('approved ('+(scope||'once')+') — the agent can retry'); load(); }
+function apWhat(p){ return p.method==='SSH'?p.code.replace(/^ssh: /,''):p.method+' '+p.url; }
+function apBadge(r){ const c=r.decision==='denied'?'danger':r.decision==='disabled'?'mut':r.decision==='always'?(r.active?'warn':'mut'):'ok';
+  const t=(APLABEL[r.decision]||r.decision)+(r.decision==='duration'&&r.minutes?' · '+r.minutes+' min':'')+(r.decision==='always'?(r.active?' · active':' · off'):'');
+  return c==='mut'?`<span class="pill" style="white-space:nowrap;background:var(--surface-2);color:var(--mut)">${esc(t)}</span>`:`<span class="pill" style="white-space:nowrap;background:var(--${c}-bg);color:var(--${c})">${esc(t)}</span>`; }
+function drawApHist(){
+  const box=document.getElementById('ap-hist'); if(!box) return;
+  const q=APF.q.trim().toLowerCase();
+  const rows=APHIST.filter(r=>(!APF.d || (APF.d==='active'?r.active:r.decision===APF.d)) && (!q || (r.action+' '+r.env+' '+r.host).toLowerCase().includes(q)));
+  if(!rows.length){ box.innerHTML=`<div class="mut" style="padding:8px 2px">${APHIST.length?'Nothing matches.':'No decisions yet.'}</div>`; return; }
+  box.innerHTML=`<table><thead><tr><th>When</th><th>Request</th><th>User / env</th><th>Decision</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr>
+    <td class="mut" style="white-space:nowrap">${r.at&&!r.at.startsWith('0001')?esc(new Date(r.at).toLocaleString()):'earlier'}</td>
+    <td class="mono" style="word-break:break-all">${esc(r.kind==='ssh'?r.action.replace(/^ssh: /,''):r.action)}</td>
+    <td>${esc(r.env)}</td><td>${apBadge(r)}</td>
+    <td style="white-space:nowrap">${r.active?`<button class="lt" onclick="disableAlways('${js(r.key)}')">Disable</button>`:''}</td></tr>`).join('')}</tbody></table>`;
+}
+async function disableAlways(key){ try{ await api('POST','/api/approval-disable',{key}); }catch(e){ toast(e.message); return; } toast('Disabled — this request will ask again'); APHIST._sig=''; renderApprovals(); }
+async function approve(id,scope){
+  if(scope==='always'){ const p=STATE.pendings.find(x=>x.id===id);
+    if(!confirm('Approve this request ALWAYS?\n\n'+(p?apWhat(p)+'\n('+p.service+' / '+p.env+')':'')+'\n\nTeapot will run exactly this request without asking you again. You can turn it off any time in Approvals → History → Disable.')) return; }
+  await api('POST','/api/approve',{id,scope:scope||'once'}); toast(scope==='always'?'Always approved — it won\'t ask again':'approved ('+(scope||'once')+') — the agent can retry'); load(); }
 async function approveFor(id){ const m=parseInt((document.getElementById('mins-'+id)||{}).value,10)||30; await api('POST','/api/approve',{id,scope:'duration',minutes:m}); toast('approved for '+m+' min'); load(); }
 async function deny(id){ await api('POST','/api/deny',{id}); toast('denied'); load(); }
 

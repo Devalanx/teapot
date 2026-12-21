@@ -40,6 +40,10 @@ type Store interface {
 	// Persisted "always" approvals, keyed service\x00env\x00code.
 	SetAlwaysApproved(key string, on bool) error
 	IsAlwaysApproved(key string) bool
+	AlwaysApprovedKeys() []string
+	// Approval history (newest first; service "" = all).
+	AddApprovalRecord(r ApprovalRecord) error
+	ListApprovalRecords(service string) []ApprovalRecord
 }
 
 // ActivityFilter narrows ListActivity. Zero value matches everything. Results are
@@ -59,8 +63,10 @@ type Memory struct {
 	nextID     int64
 	disabledSc map[string]bool // keyed service\x00env\x00name
 	alwaysOK   map[string]bool // persisted "always" approvals, keyed service\x00env\x00code
-	globalEnvs []GlobalEnv     // nil = DefaultGlobalEnvs
-	refresh    func()          // File: reload from disk if another process changed it
+	approvals  []ApprovalRecord
+	approvalID int64
+	globalEnvs []GlobalEnv // nil = DefaultGlobalEnvs
+	refresh    func()      // File: reload from disk if another process changed it
 }
 
 // sync runs before every read so a File-backed store sees other processes' writes.
@@ -287,6 +293,45 @@ func (m *Memory) SetAlwaysApproved(key string, on bool) error {
 		delete(m.alwaysOK, key)
 	}
 	return nil
+}
+
+func (m *Memory) AlwaysApprovedKeys() []string {
+	m.sync()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]string, 0, len(m.alwaysOK))
+	for k, on := range m.alwaysOK {
+		if on {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (m *Memory) AddApprovalRecord(r ApprovalRecord) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.approvalID++
+	r.ID = m.approvalID
+	m.approvals = append(m.approvals, r)
+	if n := len(m.approvals) - maxApprovalRecords; n > 0 {
+		m.approvals = append([]ApprovalRecord(nil), m.approvals[n:]...)
+	}
+	return nil
+}
+
+func (m *Memory) ListApprovalRecords(service string) []ApprovalRecord {
+	m.sync()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []ApprovalRecord
+	for i := len(m.approvals) - 1; i >= 0; i-- {
+		if service == "" || m.approvals[i].Service == service {
+			out = append(out, m.approvals[i])
+		}
+	}
+	return out
 }
 
 func (m *Memory) IsAlwaysApproved(key string) bool {
