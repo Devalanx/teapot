@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -179,5 +180,30 @@ func TestFocusFragment(t *testing.T) {
 	h := FocusFragment(engine.Need{Kind: "host", Service: "s", Env: "dev", Host: "api.x"})
 	if h != "&focus=host|s|dev|api.x" {
 		t.Fatalf("host fragment = %q", h)
+	}
+}
+
+// A launch URL carries a one-time code, never the token; the code works once.
+func TestLaunchCodeIsOneTime(t *testing.T) {
+	s, ts, eng := testServer(t)
+	u := s.LaunchURL()
+	if strings.Contains(u, s.Token()) {
+		t.Fatal("launch URL must not contain the session token")
+	}
+	code := u[strings.Index(u, "#c=")+3:]
+	r := do(t, ts, "", "POST", "/api/session", map[string]string{"code": code})
+	var got map[string]string
+	_ = json.NewDecoder(r.Body).Decode(&got)
+	if r.StatusCode != 200 || got["token"] != s.Token() {
+		t.Fatalf("redeem: %d %v", r.StatusCode, got)
+	}
+	if r := do(t, ts, "", "POST", "/api/session", map[string]string{"code": code}); r.StatusCode != 401 {
+		t.Fatalf("second redeem must fail, got %d", r.StatusCode)
+	}
+	// no endpoint hands out secret values
+	_ = eng.SetSecret("x", "dev", "K", "v-123456")
+	r = do(t, ts, s.Token(), "GET", "/api/reveal?service=x&env=dev&name=K", nil)
+	if b, _ := io.ReadAll(r.Body); strings.Contains(string(b), "v-123456") {
+		t.Fatal("reveal endpoint must be gone")
 	}
 }

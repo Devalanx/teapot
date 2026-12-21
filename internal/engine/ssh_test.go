@@ -340,7 +340,7 @@ func TestSSHSudo(t *testing.T) {
 func TestSSHSudoMissingPasswordAsksHuman(t *testing.T) {
 	e, _ := sshEngine(t, policy.Open)
 	e.SetSecret("web", "prod", SSHKeyName, string(mustKey(t)))
-	e.Approve(e.recordPending(CallRequest{Code: "ssh(sudo): id", Service: "web", Env: "prod"}, ""), "always", 0)
+	e.Approve(e.recordPending(CallRequest{Code: "ssh(sudo): id", Service: "web", Env: "prod"}, "", "ssh(sudo): id"), "always", 0)
 	res, _ := e.SSHExec(context.Background(), SSHRequest{Service: "web", Env: "prod", Command: "id", Sudo: true})
 	found := false
 	for _, n := range e.Needs() {
@@ -617,7 +617,6 @@ func TestSSHFullAccessNeverAsks(t *testing.T) {
 	ctx := context.Background()
 	for _, r := range []SSHRequest{
 		{Service: "web", Env: "prod", Command: "rm -rf /tmp/x; echo done"},
-		{Service: "web", Env: "prod", Command: "cat", Stdin: "{{secret.TOK}}"},
 		{Service: "web", Env: "prod", Command: "systemctl restart nginx", Sudo: true},
 	} {
 		res, err := e.SSHExec(ctx, r)
@@ -628,13 +627,18 @@ func TestSSHFullAccessNeverAsks(t *testing.T) {
 			t.Fatal("secrets are still masked under full")
 		}
 	}
+	// …except a secret the agent puts on the remote: it could be echoed back
+	// transformed (rev, od) past masking, so a human sees it even at Full.
+	if res, _ := e.SSHExec(ctx, SSHRequest{Service: "web", Env: "prod", Command: "rev", Stdin: "{{secret.TOK}}"}); res.Decision != "ask" {
+		t.Fatalf("secret in stdin must ask even at full: %+v", res)
+	}
 	dst := t.TempDir() + "/f"
 	res, _ := e.SSHCopy(ctx, SSHCopy{Service: "web", Env: "prod", Direction: "download", Local: dst, Remote: "/etc/x"})
 	if res.Decision != "allow" {
 		t.Fatalf("full download must not ask: %+v", res)
 	}
-	if len(e.Pendings()) != 0 {
-		t.Fatal("no approvals may be queued under full")
+	if len(e.Pendings()) != 1 { // only the stdin-secret command above
+		t.Fatalf("only the secret-in-stdin command may queue under full, got %d", len(e.Pendings()))
 	}
 }
 

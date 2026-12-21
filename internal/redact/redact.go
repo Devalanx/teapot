@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/url"
+	"regexp"
 	"sort"
 	"strings"
 	"sync"
@@ -27,6 +28,9 @@ const Mask = "[REDACTED]"
 type Redactor struct {
 	mu     sync.RWMutex
 	values []string // registered secrets, kept longest-first (see Mask)
+	// wrapped matches encoded forms broken across lines (base64 wraps at 76 cols,
+	// openssl at 64, hexdump-style tools too), which a plain substring match misses.
+	wrapped []*regexp.Regexp
 }
 
 // New returns an empty Redactor.
@@ -47,6 +51,11 @@ func (r *Redactor) Add(secret string) {
 			r.values = append(r.values, v)
 		}
 	}
+	for _, v := range encodings(secret) {
+		if len(v) >= minWrapped && v != url.QueryEscape(secret) {
+			r.wrapped = append(r.wrapped, wrapRe(v))
+		}
+	}
 	sort.SliceStable(r.values, func(i, j int) bool {
 		return len(r.values[i]) > len(r.values[j])
 	})
@@ -59,6 +68,18 @@ func (r *Redactor) has(s string) bool {
 		}
 	}
 	return false
+}
+
+// minWrapped: encoded forms this long or longer are also matched across line breaks.
+const minWrapped = 12
+
+// wrapRe matches v with an optional line break (and indentation) between any two characters.
+func wrapRe(v string) *regexp.Regexp {
+	parts := make([]string, len(v))
+	for i, c := range v {
+		parts[i] = regexp.QuoteMeta(string(c))
+	}
+	return regexp.MustCompile(strings.Join(parts, `(?:\r?\n[ \t]*)?`))
 }
 
 // minEncoded skips encodings of very short secrets: their encoded forms are short
@@ -115,6 +136,11 @@ func (r *Redactor) Mask(s string) string {
 	for _, v := range r.values {
 		if strings.Contains(s, v) {
 			s = strings.ReplaceAll(s, v, Mask)
+		}
+	}
+	if strings.Contains(s, "\n") {
+		for _, re := range r.wrapped {
+			s = re.ReplaceAllString(s, Mask)
 		}
 	}
 	return s

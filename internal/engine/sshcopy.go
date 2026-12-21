@@ -55,7 +55,11 @@ func (e *Engine) SSHCopy(ctx context.Context, c SSHCopy) (*SSHResult, error) {
 
 	switch c.Direction {
 	case "upload":
-		f, err := os.Open(c.Local)
+		local, err := checkLocal(c.Local, false)
+		if err != nil {
+			return nil, err
+		}
+		f, err := os.Open(local)
 		if err != nil {
 			return nil, err
 		}
@@ -78,8 +82,17 @@ func (e *Engine) SSHCopy(ctx context.Context, c SSHCopy) (*SSHResult, error) {
 		return res, err
 
 	case "download":
-		if _, err := os.Stat(c.Local); err == nil && !c.Overwrite {
-			return nil, fmt.Errorf("%s exists — pass overwrite:true to replace it", c.Local)
+		local, err := checkLocal(c.Local, true)
+		if err != nil {
+			return nil, err
+		}
+		c.Local = local
+		exists := false
+		if _, err := os.Stat(c.Local); err == nil {
+			if !c.Overwrite {
+				return nil, fmt.Errorf("%s exists — pass overwrite:true to replace it", c.Local)
+			}
+			exists = true
 		}
 		tmp, err := os.CreateTemp(filepath.Dir(c.Local), ".teapot-copy-*")
 		if err != nil {
@@ -89,7 +102,7 @@ func (e *Engine) SSHCopy(ctx context.Context, c SSHCopy) (*SSHResult, error) {
 		cw := &countWriter{w: tmp}
 		rd := policy.Read
 		r.Command = "cat -- " + p
-		r.effect, r.stdoutTo, r.alwaysAsk = &rd, cw, true
+		r.effect, r.stdoutTo, r.alwaysAsk, r.forceAsk = &rd, cw, true, exists
 		r.stdinLabel = "→ local file " + c.Local
 		res, err := e.SSHExec(ctx, r)
 		closeErr := tmp.Close()

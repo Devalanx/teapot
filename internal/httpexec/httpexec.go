@@ -36,8 +36,14 @@ type Executor struct {
 
 // New returns an Executor with sane defaults (30s timeout, 1 MiB body cap).
 func New() *Executor {
-	return &Executor{client: &http.Client{Timeout: 30 * time.Second}, maxBody: 1 << 20}
+	return NewWith(nil, 0)
 }
+
+// noRedirects: a redirect is returned to the agent as-is, never followed. Following
+// it would carry injected credentials (custom headers, body) to whatever host the
+// server names, past the allowlist. The agent can make a new call to the Location,
+// which goes through the gate like any other.
+func noRedirects(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 // NewWith injects a client and body cap (for tests or custom transports).
 func NewWith(client *http.Client, maxBody int64) *Executor {
@@ -47,6 +53,7 @@ func NewWith(client *http.Client, maxBody int64) *Executor {
 	if maxBody <= 0 {
 		maxBody = 1 << 20
 	}
+	client.CheckRedirect = noRedirects
 	return &Executor{client: client, maxBody: maxBody}
 }
 

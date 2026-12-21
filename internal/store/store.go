@@ -101,6 +101,9 @@ func (m *Memory) UpsertService(name string) (*Service, error) {
 	if s, ok := m.services[name]; ok {
 		return s, nil
 	}
+	if err := CheckName("service", name); err != nil {
+		return nil, err
+	}
 	s := &Service{Name: name, Envs: map[string]Env{}}
 	m.services[name] = s
 	return s, nil
@@ -130,10 +133,21 @@ func (m *Memory) ListServices() []*Service {
 }
 
 func (m *Memory) UpsertEnv(service string, env Env) error {
+	if err := CheckName("environment", env.Name); err != nil {
+		return err
+	}
+	for _, h := range env.Hosts {
+		if err := CheckHost(h); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.services[service]
 	if !ok {
+		if err := CheckName("service", service); err != nil {
+			return err
+		}
 		s = &Service{Name: service, Envs: map[string]Env{}}
 		m.services[service] = s
 	}
@@ -192,6 +206,11 @@ func (m *Memory) GlobalEnvs() []GlobalEnv {
 }
 
 func (m *Memory) SetGlobalEnvs(envs []GlobalEnv) error {
+	for _, g := range envs {
+		if err := CheckName("environment", g.Name); err != nil {
+			return err
+		}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.globalEnvs = append([]GlobalEnv{}, envs...)

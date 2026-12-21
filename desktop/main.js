@@ -9,6 +9,7 @@
 const { app, BrowserWindow, ipcMain } = require('electron')
 const { spawn } = require('child_process')
 const fs = require('fs')
+const os = require('os')
 const path = require('path')
 const readline = require('readline')
 
@@ -39,16 +40,16 @@ if (!gotLock) {
     // itself, and reloading would wipe a form the user is filling in. Only switch
     // when a different Teapot (another agent session) needs the user.
     if (u && sameConsole(win.webContents.getURL(), u)) return
-    if (u) win.loadURL(u) // jump to the blocked item (URL carries &focus=…)
+    if (trustedConsole(u)) win.loadURL(u) // jump to the blocked item (URL carries &focus=…)
   })
 }
 
-// sameConsole: same origin and same session token (the part of the fragment
-// before the first '&'), ignoring the "&focus=…" hint.
+// sameConsole: same Teapot process (each listens on its own port). Launch URLs
+// carry a fresh one-time code every time, so the fragment can't be compared.
 function sameConsole(a, b) {
   try {
     const x = new URL(a), y = new URL(b)
-    return x.origin === y.origin && x.hash.split('&')[0] === y.hash.split('&')[0]
+    return x.origin === y.origin
   } catch { return false }
 }
 
@@ -69,6 +70,17 @@ function maybeShoot() {
   }, 1500)
 }
 
+const consoleURL = (u) => typeof u === 'string' && /^http:\/\/127\.0\.0\.1:\d+\//.test(u)
+
+// The window may only show the unlock page or the local console. Anything else
+// (a link, a redirect, injected script navigating away to exfiltrate) is refused.
+function lockNavigation(w) {
+  const ok = (u) => u.startsWith('file://') || trustedConsole(u)
+  w.webContents.on('will-navigate', (e, u) => { if (!ok(u)) e.preventDefault() })
+  w.webContents.on('will-redirect', (e, u) => { if (!ok(u)) e.preventDefault() })
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1100,
@@ -82,28 +94,88 @@ function createWindow() {
     },
   })
   win.setMenuBarVisibility(false)
+  lockNavigation(win)
   win.loadFile('unlock.html')
 }
 
-// startDaemon spawns the Go binary with the passphrase in the env and resolves with
-// the first stdout line that looks like the console URL (standalone mode only).
+// trustedBin: the one Teapot binary we hand the passphrase to. Never a PATH lookup:
+// an absolute path (TEAPOT_BIN, else ~/.local/bin/teapot) to a regular file that we
+// own and that nobody else can write — nor its folder — so a planted binary can't
+// receive the vault passphrase.
+function trustedBin() {
+  const bin = process.env.TEAPOT_BIN || path.join(os.homedir(), '.local', 'bin', 'teapot')
+  if (!path.isAbsolute(bin)) throw new Error('TEAPOT_BIN must be an absolute path')
+  const real = fs.realpathSync(bin)
+  for (const p of [real, path.dirname(real)]) {
+    const st = fs.statSync(p)
+    if (st.uid !== process.getuid() && st.uid !== 0) throw new Error(p + ' is not owned by you or root')
+    if (st.mode & 0o022) throw new Error(p + ' is writable by others')
+  }
+  if (!fs.statSync(real).isFile()) throw new Error(real + ' is not a file')
+  return real
+}
+
+// teapotPorts: loopback ports where a trusted Teapot binary is listening (Linux:
+// /proc maps the listening socket to its process). Lets the window switch to
+// another agent session's Teapot but not to any other local web server.
+function isTeapotPort(port) {
+  try {
+    const want = port.toString(16).toUpperCase().padStart(4, '0')
+    const inodes = new Set()
+    for (const f of ['/proc/net/tcp', '/proc/net/tcp6']) {
+      let txt = ''
+      try { txt = fs.readFileSync(f, 'utf8') } catch { continue }
+      for (const line of txt.split('\n').slice(1)) {
+        const c = line.trim().split(/\s+/)
+        if (c.length > 9 && c[1].endsWith(':' + want) && c[3] === '0A') inodes.add(c[9])
+      }
+    }
+    if (!inodes.size) return false
+    const bin = trustedBin()
+    for (const pid of fs.readdirSync('/proc')) {
+      if (!/^\d+$/.test(pid)) continue
+      let fds
+      try { fds = fs.readdirSync('/proc/' + pid + '/fd') } catch { continue }
+      for (const fd of fds) {
+        let l = ''
+        try { l = fs.readlinkSync('/proc/' + pid + '/fd/' + fd) } catch { continue }
+        const m = l.match(/^socket:\[(\d+)\]$/)
+        if (m && inodes.has(m[1])) {
+          try { return fs.readlinkSync('/proc/' + pid + '/exe').replace(/ \(deleted\)$/, '') === bin } catch { return false }
+        }
+      }
+    }
+  } catch { /* fall through */ }
+  return false
+}
+
+// trustedConsole: a console URL from our own daemon, or one served by a trusted
+// Teapot process. Anything else (an attacker's loopback page) is refused.
+let ownOrigin = ''
+function trustedConsole(u) {
+  if (!consoleURL(u)) return false
+  const x = new URL(u)
+  return x.origin === ownOrigin || isTeapotPort(Number(x.port))
+}
+
+// startDaemon spawns the trusted Go binary, hands it the passphrase over a pipe (not
+// the environment), and resolves with the console URL it prints (standalone mode).
 function startDaemon(passphrase) {
   return new Promise((resolve, reject) => {
-    const bin = process.env.TEAPOT_BIN || 'teapot'
-    child = spawn(bin, ['ui', '--no-open'], {
-      env: {
-        ...process.env,
-        TEAPOT_PASSPHRASE: passphrase,
-        // so the daemon can re-open/focus THIS app when a call needs the human
-        TEAPOT_ELECTRON: process.execPath,
-        TEAPOT_DESKTOP: __dirname,
-      },
-    })
+    let bin
+    try { bin = trustedBin() } catch (e) { return reject(e) }
+    const env = { ...process.env, TEAPOT_UNLOCK_STDIN: '1',
+      // so the daemon can re-open/focus THIS app when a call needs the human
+      TEAPOT_ELECTRON: process.execPath, TEAPOT_DESKTOP: __dirname }
+    delete env['TEAPOT_' + 'PASSPHRASE']
+    child = spawn(bin, ['ui', '--no-open'], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    child.stdin.end(passphrase + '\n')
     let done = false
     readline.createInterface({ input: child.stdout }).on('line', (line) => {
       const u = line.trim()
-      if (!done && u.startsWith('http://')) {
+      if (!done && consoleURL(u)) {
         done = true
+        ownOrigin = new URL(u).origin
         resolve(u)
       }
     })
@@ -121,7 +193,8 @@ app.whenReady().then(async () => {
 
   // Attached mode: a daemon is already up, just load its console.
   const attached = urlArg(process.argv) || process.env.TEAPOT_URL
-  if (attached) {
+  if (trustedConsole(attached)) {
+    ownOrigin = new URL(attached).origin
     await win.loadURL(attached)
     maybeShoot()
     return
