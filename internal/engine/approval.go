@@ -3,9 +3,12 @@ package engine
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/elitesoft/teapot/internal/store"
 )
 
 // Pending is a gated ("ask") call waiting for the human to approve or deny.
@@ -115,8 +118,10 @@ func (e *Engine) Approve(id int64, scope string, minutes int) bool {
 				e.approved[k] = grant{keep: true}
 				_ = e.store.SetAlwaysApproved(k, true)
 			default: // "once" and anything else
+				scope = "once"
 				e.approved[k] = grant{}
 			}
+			e.recordDecision(p, scope, minutes)
 			e.pendings = append(e.pendings[:i], e.pendings[i+1:]...)
 			return true
 		}
@@ -130,11 +135,82 @@ func (e *Engine) Deny(id int64) bool {
 	defer e.pendMu.Unlock()
 	for i, p := range e.pendings {
 		if p.ID == id {
+			e.recordDecision(p, "denied", 0)
 			e.pendings = append(e.pendings[:i], e.pendings[i+1:]...)
 			return true
 		}
 	}
 	return false
+}
+
+// recordDecision keeps the human's decision in the approval history.
+func (e *Engine) recordDecision(p Pending, decision string, minutes int) {
+	kind, action := "api", p.Method+" "+e.red.Mask(p.URL)
+	if p.Method == "SSH" {
+		kind, action = "ssh", p.Code // already masked: the command as the human saw it
+	}
+	if decision != "duration" {
+		minutes = 0
+	}
+	_ = e.store.AddApprovalRecord(store.ApprovalRecord{
+		Key: approvalKey(p.Service, p.Env, p.key), Service: p.Service, Env: p.Env, Kind: kind,
+		Action: action, Host: p.Host, Decision: decision, Minutes: minutes, At: e.now(),
+	})
+}
+
+// ApprovalEntry is a history record plus whether its "always" grant is still on.
+type ApprovalEntry struct {
+	store.ApprovalRecord
+	Active bool `json:"active"` // an "always" grant that still runs without asking
+}
+
+// ApprovalHistory lists a service's decisions, newest first. "Always" grants saved
+// before history existed are listed too, so every standing grant can be disabled.
+func (e *Engine) ApprovalHistory(service string) []ApprovalEntry {
+	recs := e.store.ListApprovalRecords(service)
+	out := make([]ApprovalEntry, 0, len(recs))
+	seen := map[string]bool{}
+	for _, r := range recs {
+		active := false
+		if r.Decision == "always" && !seen[r.Key] {
+			active = e.store.IsAlwaysApproved(r.Key)
+			seen[r.Key] = true // only the newest record of a grant shows it as active
+		}
+		out = append(out, ApprovalEntry{ApprovalRecord: r, Active: active})
+	}
+	for _, k := range e.store.AlwaysApprovedKeys() {
+		parts := strings.SplitN(k, "\x00", 3)
+		if len(parts) != 3 || parts[0] != service || seen[k] {
+			continue
+		}
+		kind, action := "api", strings.SplitN(parts[2], "\x00", 2)[0]
+		if strings.HasPrefix(action, "ssh") {
+			kind = "ssh"
+		}
+		out = append(out, ApprovalEntry{ApprovalRecord: store.ApprovalRecord{Key: k, Service: parts[0], Env: parts[1],
+			Kind: kind, Action: action, Decision: "always"}, Active: true})
+	}
+	return out
+}
+
+// DisableAlways turns an "always" grant off: the next identical request asks again.
+func (e *Engine) DisableAlways(key string) error {
+	if !e.store.IsAlwaysApproved(key) {
+		return fmt.Errorf("that approval is not active")
+	}
+	e.pendMu.Lock()
+	delete(e.approved, key)
+	e.pendMu.Unlock()
+	if err := e.store.SetAlwaysApproved(key, false); err != nil {
+		return err
+	}
+	for _, r := range e.store.ListApprovalRecords("") {
+		if r.Key == key {
+			r.Decision, r.Minutes, r.At = "disabled", 0, e.now()
+			return e.store.AddApprovalRecord(r)
+		}
+	}
+	return nil
 }
 
 // consumeApproval reports whether this call is approved. A one-shot grant is consumed;

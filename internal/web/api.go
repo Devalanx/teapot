@@ -130,6 +130,22 @@ func (s *Server) handleDeny(w http.ResponseWriter, r *http.Request) {
 	ok(w)
 }
 
+func (s *Server) handleApprovals(w http.ResponseWriter, r *http.Request) {
+	_ = json.NewEncoder(w).Encode(s.eng.ApprovalHistory(r.URL.Query().Get("service")))
+}
+
+func (s *Server) handleApprovalDisable(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Key string }
+	if !decode(w, r, &b) {
+		return
+	}
+	if err := s.eng.DisableAlways(b.Key); err != nil {
+		httpErr(w, err)
+		return
+	}
+	ok(w)
+}
+
 func (s *Server) handleServiceCreate(w http.ResponseWriter, r *http.Request) {
 	var b struct{ Name string }
 	if !decode(w, r, &b) {

@@ -149,6 +149,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/remove-host", s.guard(s.handleRemoveHost))
 	s.mux.HandleFunc("POST /api/approve", s.guard(s.handleApprove))
 	s.mux.HandleFunc("POST /api/deny", s.guard(s.handleDeny))
+	s.mux.HandleFunc("GET /api/approvals", s.guard(s.handleApprovals))
+	s.mux.HandleFunc("POST /api/approval-disable", s.guard(s.handleApprovalDisable))
 	s.mux.HandleFunc("POST /api/service", s.guard(s.handleServiceCreate))
 	s.mux.HandleFunc("POST /api/service-delete", s.guard(s.handleServiceDelete))
 	s.mux.HandleFunc("POST /api/activity-run", s.guard(s.handleActivityRun))

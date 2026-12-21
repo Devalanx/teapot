@@ -192,6 +192,24 @@ var (
 	hostRe = regexp.MustCompile(`^[A-Za-z0-9*.:\[\]-]{1,253}$`)
 )
 
+// ApprovalRecord is one human decision on a gated call, kept so the console can
+// show what was approved or denied and let the human disable an "always" grant.
+type ApprovalRecord struct {
+	ID       int64     `json:"id"`
+	Key      string    `json:"key"` // the grant key (service\x00env\x00exact-request)
+	Service  string    `json:"service"`
+	Env      string    `json:"env"`
+	Kind     string    `json:"kind"`   // ssh | api
+	Action   string    `json:"action"` // the command, or METHOD URL (secrets masked)
+	Host     string    `json:"host"`
+	Decision string    `json:"decision"` // once | session | duration | always | denied | disabled
+	Minutes  int       `json:"minutes,omitempty"`
+	At       time.Time `json:"at"`
+}
+
+// maxApprovalRecords bounds the history kept in the store.
+const maxApprovalRecords = 2000
+
 // CheckName rejects service/environment names that could carry markup or script
 // into the console. Names come from agents, so they are untrusted.
 func CheckName(kind, name string) error {
