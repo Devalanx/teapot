@@ -717,7 +717,7 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 			}
 			if !approved {
 				return e.logged(r, host, &CallResult{Decision: "ask", Host: host, PendingID: pid,
-					Message: "waiting for the user to approve this call in Teapot — retry the same call after they approve"}, false), nil, nil
+					Message: "the user didn't approve this call in time — tell them; retry the same call to ask again"}, false), nil, nil
 			}
 		}
 		// approved → fall through and run it

@@ -251,7 +251,7 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			}
 			if !approved {
 				return e.sshLog(r, target, &SSHResult{Decision: "ask", Target: target, PendingID: pid,
-					Message: "waiting for the user to approve this command in Teapot — retry the same command after they approve"}), nil
+					Message: "the user didn't approve this command in time — tell them; retry the same command to ask again"}), nil
 			}
 		}
 	}
@@ -455,6 +455,11 @@ func (e *Engine) waitFor(ctx context.Context, cond func() bool) bool {
 
 // waitApproval waits for the human to approve or deny pending pid.
 func (e *Engine) waitApproval(ctx context.Context, service, env, code string, pid int64) (approved, denied bool) {
+	defer func() {
+		if !approved && !denied && e.wait > 0 {
+			e.expirePending(pid) // the call gave up waiting: take it off the screen
+		}
+	}()
 	e.waitFor(ctx, func() bool {
 		if e.consumeApproval(service, env, code) {
 			approved = true
