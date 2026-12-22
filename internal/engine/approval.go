@@ -21,6 +21,7 @@ type Pending struct {
 	URL     string    `json:"url"`
 	Host    string    `json:"host"`
 	At      time.Time `json:"at"`
+	Expires time.Time `json:"expires"` // after this the request is dropped; the agent must ask again
 	key     string    // approval key code: the exact request the human sees (see httpApprovalCode)
 }
 
@@ -60,6 +61,7 @@ func approvalKey(service, env, code string) string {
 // key is what consumeApproval will be asked about for this exact request.
 func (e *Engine) recordPending(r CallRequest, host, key string) int64 {
 	e.pendMu.Lock()
+	e.pruneExpiredLocked()
 	for _, p := range e.pendings {
 		if p.Service == r.Service && p.Env == r.Env && p.key == key {
 			e.pendMu.Unlock() // already shown to the user: don't bring the window up again
@@ -70,7 +72,7 @@ func (e *Engine) recordPending(r CallRequest, host, key string) int64 {
 	id := e.pendNextID
 	e.pendings = append(e.pendings, Pending{
 		ID: id, Code: r.Code, Service: r.Service, Env: r.Env,
-		Method: r.Method, URL: r.URL, Host: host, At: e.now(), key: key,
+		Method: r.Method, URL: r.URL, Host: host, At: e.now(), Expires: e.now().Add(e.pendingTTL()), key: key,
 	})
 	e.pendMu.Unlock()
 	e.notifyApproval(r)
@@ -83,10 +85,47 @@ func (e *Engine) notifyApproval(r CallRequest) {
 	}
 }
 
-// Pendings returns the calls awaiting approval.
+// minPendingTTL keeps a request on screen when nothing waits on it (CLI, tests).
+const minPendingTTL = 2 * time.Minute
+
+// pendingTTL: a request lives as long as the agent's call waits for it. Once the
+// call has given up, approving it would do nothing, so it leaves the window.
+func (e *Engine) pendingTTL() time.Duration {
+	if e.wait > 0 {
+		return e.wait + 2*time.Second // grace: the waiting call removes it itself first
+	}
+	return minPendingTTL
+}
+
+// pruneExpiredLocked drops expired requests. Caller holds pendMu.
+func (e *Engine) pruneExpiredLocked() {
+	now := e.now()
+	out := e.pendings[:0]
+	for _, p := range e.pendings {
+		if now.Before(p.Expires) {
+			out = append(out, p)
+		}
+	}
+	e.pendings = out
+}
+
+// expirePending drops one request whose waiting call gave up.
+func (e *Engine) expirePending(id int64) {
+	e.pendMu.Lock()
+	defer e.pendMu.Unlock()
+	for i, p := range e.pendings {
+		if p.ID == id {
+			e.pendings = append(e.pendings[:i], e.pendings[i+1:]...)
+			return
+		}
+	}
+}
+
+// Pendings returns the calls awaiting approval (expired ones are dropped).
 func (e *Engine) Pendings() []Pending {
 	e.pendMu.Lock()
 	defer e.pendMu.Unlock()
+	e.pruneExpiredLocked()
 	return append([]Pending(nil), e.pendings...)
 }
 
@@ -103,6 +142,7 @@ type grant struct {
 func (e *Engine) Approve(id int64, scope string, minutes int) bool {
 	e.pendMu.Lock()
 	defer e.pendMu.Unlock()
+	e.pruneExpiredLocked() // an expired request can't be approved: the agent stopped waiting
 	for i, p := range e.pendings {
 		if p.ID == id {
 			k := approvalKey(p.Service, p.Env, p.key)

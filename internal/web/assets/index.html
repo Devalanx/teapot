@@ -205,7 +205,7 @@ async function load(){
   document.getElementById('status').textContent = STATE.services.length+' services';
   if(!CUR && STATE.services.length) CUR = (FOCUS && svc(FOCUS.service)) ? FOCUS.service : STATE.services[0].name;
   const ap = STATE.pendings.length; document.getElementById('apcount').innerHTML = ap?`<span class="pill pa">${ap}</span>`:'';
-  setEnvs(); renderRail(); renderBanner(); renderHead(); renderTab();
+  setEnvs(); renderRail(); renderBanner(); renderHead(); renderTab(); tickTTL();
 }
 // Services grouped by their automatic type, like 1Password categories / Teleport
 // resource kinds: collapsible sections with an icon and a count.
@@ -248,7 +248,7 @@ function renderBanner(){
     else if(n.kind==='api'){ parts.push(apiForm(n)); }
     else if(n.kind==='host'){ parts.push(`<div class="item" data-f="host|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}"><span><b>Allow the host</b> <span class="mono">${esc(n.host)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> so the agent may reach it.${(()=>{ const sv=svc(n.service), en=sv&&sv.envs.find(e=>e.name===n.env), all=en?en.secrets.map(x=>x.name):[]; const now=(n.secrets||[]); return now.length||all.length?`<br><span class="mut">This call sends: <b class="mono">${esc(now.join(', ')||'no secret')}</b>${all.length?` · once allowed, any secret of ${esc(n.env)} may be sent there: <span class="mono">${esc(all.join(', '))}</span>`:''}</span>`:''; })()}</span><button class="go" onclick="allow('${js(n.service)}','${js(n.env)}','${js(n.host)}')">Allow &amp; resume</button><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'host',service:'${js(n.service)}',env:'${js(n.env)}',host:'${js(n.host)}'})">Decline</button></div>`); }
   });
-  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'?` <span class="mono">${esc(p.code.replace(/^ssh: /,''))}</span>`:''}</span><button class="go" onclick="approve(${num(p.id)},'once')">Approve once</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button></div>`));
+  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'?` <span class="mono">${esc(p.code.replace(/^ssh: /,''))}</span>`:''} <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></span><button class="go" onclick="approve(${num(p.id)},'once')">Approve once</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button></div>`));
   // Rebuild only when the needs/approvals change (the 3 s poll must never reset a
   // form being filled in); if it must rebuild, carry over what was typed.
   const sig=JSON.stringify([STATE.needs,STATE.pendings,STATE.environments]);
@@ -692,7 +692,7 @@ function renderApprovals(){
       <div id="ap-hist" class="tscroll tall"></div></div>`;
   const pend=STATE.pendings.filter(p=>p.service===CUR), pe=document.getElementById('ap-pend');
   const psig=JSON.stringify(pend); if(pe._sig!==psig){ pe._sig=psig;
-  pe.innerHTML=pend.length?pend.map(p=>`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent wants to run</div>
+  pe.innerHTML=pend.length?pend.map(p=>`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent wants to run <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></div>
     <div class="mono" style="margin-bottom:12px;word-break:break-all">${esc(apWhat(p))} <span class="mut">— ${esc(p.service)} / ${esc(p.env)}</span></div>
     <div class="row" style="gap:6px;flex-wrap:wrap">
       <button class="go" onclick="approve(${num(p.id)},'once')">Allow once</button>
@@ -720,12 +720,18 @@ function drawApHist(){
     <td style="white-space:nowrap">${r.active?`<button class="lt" onclick="disableAlways('${js(r.key)}')">Disable</button>`:''}</td></tr>`).join('')}</tbody></table>`;
 }
 async function disableAlways(key){ try{ await api('POST','/api/approval-disable',{key}); }catch(e){ toast(e.message); return; } toast('Disabled — this request will ask again'); APHIST._sig=''; renderApprovals(); }
+// Approval countdown: a request lasts only as long as the agent's call waits for it.
+function tickTTL(){ document.querySelectorAll('[data-exp]').forEach(el=>{ const left=Math.ceil((Date.parse(el.dataset.exp)-Date.now())/1000);
+  if(!(left>0)){ const box=el.closest('.item,.card'); if(box) box.remove(); return; }
+  el.textContent='· expires in '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'); el.style.color=left<=10?'var(--warn)':''; }); }
+setInterval(tickTTL, 1000);
+const EXPIRED='This request expired — the agent stopped waiting. It will ask again if it still needs it.';
 async function approve(id,scope){
   if(scope==='always'){ const p=STATE.pendings.find(x=>x.id===id);
     if(!confirm('Approve this request ALWAYS?\n\n'+(p?apWhat(p)+'\n('+p.service+' / '+p.env+')':'')+'\n\nTeapot will run exactly this request without asking you again. You can turn it off any time in Approvals → History → Disable.')) return; }
-  await api('POST','/api/approve',{id,scope:scope||'once'}); toast(scope==='always'?'Always approved — it won\'t ask again':'approved ('+(scope||'once')+') — the agent can retry'); load(); }
-async function approveFor(id){ const m=parseInt((document.getElementById('mins-'+id)||{}).value,10)||30; await api('POST','/api/approve',{id,scope:'duration',minutes:m}); toast('approved for '+m+' min'); load(); }
-async function deny(id){ await api('POST','/api/deny',{id}); toast('denied'); load(); }
+  try{ await api('POST','/api/approve',{id,scope:scope||'once'}); }catch(e){ toast(EXPIRED); load(); return; } toast(scope==='always'?'Always approved — it won\'t ask again':'approved ('+(scope||'once')+') — the agent can retry'); load(); }
+async function approveFor(id){ const m=parseInt((document.getElementById('mins-'+id)||{}).value,10)||30; try{ await api('POST','/api/approve',{id,scope:'duration',minutes:m}); }catch(e){ toast(EXPIRED); load(); return; } toast('approved for '+m+' min'); load(); }
+async function deny(id){ try{ await api('POST','/api/deny',{id}); }catch(e){ toast(EXPIRED); load(); return; } toast('denied'); load(); }
 
 load();
 setInterval(load, 3000);
