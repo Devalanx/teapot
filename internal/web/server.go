@@ -132,6 +132,11 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) routes() {
 	s.mux.HandleFunc("GET /", s.handleIndex)
+	s.mux.HandleFunc("GET /icon.png", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Header().Set("Cache-Control", "max-age=86400")
+		_, _ = w.Write(iconPNG)
+	})
 	s.mux.HandleFunc("GET /api/state", s.guard(s.handleState))
 	s.mux.HandleFunc("GET /api/activity", s.guard(s.handleActivity))
 	s.mux.HandleFunc("POST /api/secret", s.guard(s.handleSecret))

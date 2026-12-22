@@ -1,6 +1,8 @@
 <div align="center">
 
-# 🫖 Teapot
+<img src="docs/icon/teapot.png" width="112" alt="Teapot icon">
+
+# Teapot
 
 ### Let AI agents work on your servers and APIs — without ever giving them your passwords.
 
