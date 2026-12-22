@@ -16,6 +16,23 @@
 
 ---
 
+## Acceptance criteria covered
+
+Every test carries its AC number(s) in a comment.
+
+| AC | Test |
+|---|---|
+| AC-1 | Task 0 Step 6 and Task 7 (`go build ./... && go test ./...` on Windows) |
+| AC-2 | `TestLockBlocksOtherProcess` (two real processes) |
+| AC-3 | `TestGateApprove` (locked), existing `TestSSHLockedAndNotTarget` |
+| AC-4 | `TestSSHDisabledEnvRefused` (new, Task 6) |
+| AC-5, AC-7, AC-8, AC-9 | `TestGateDecision` |
+| AC-6, AC-10, AC-11 | `TestGateApprove` |
+| AC-12, AC-13 | `TestGateSecrets` (incl. decline expiring after 30 min) |
+| AC-14, AC-15, AC-16 | `TestGateOutputCapturesThenMasks`; AC-16's new reserved names (`WINRM_*`, `DB_*`) are added with plans 3–4 |
+| AC-17 | existing `TestSSHPagingCwdAndFiles` |
+| AC-18 | Task 6 Steps 1 and 5 (SSH suite before/after) |
+
 ## File structure
 
 | File | Responsibility |
@@ -46,13 +63,70 @@ Expected on Windows: `internal\vault\persist.go:47:58: undefined: syscall.LOCK_U
 
 `internal/flock/flock_test.go`:
 
+The two-process test re-runs the test binary as a helper that tries to take the
+same lock; it must not get it until the parent releases.
+
 ```go
 package flock
 
 import (
+	"bufio"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
+
+// AC-2: a second process blocks until the first releases.
+func TestLockBlocksOtherProcess(t *testing.T) {
+	if p := os.Getenv("FLOCK_HELPER"); p != "" {
+		unlock, err := Lock(p)
+		if err != nil {
+			os.Exit(2)
+		}
+		os.Stdout.WriteString("locked\n")
+		unlock()
+		os.Exit(0)
+	}
+	p := filepath.Join(t.TempDir(), "x.lock")
+	unlock, err := Lock(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(os.Args[0], "-test.run=^TestLockBlocksOtherProcess$")
+	cmd.Env = append(os.Environ(), "FLOCK_HELPER="+p)
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	got := make(chan struct{})
+	go func() {
+		sc := bufio.NewScanner(out)
+		for sc.Scan() {
+			if strings.TrimSpace(sc.Text()) == "locked" {
+				close(got)
+				return
+			}
+		}
+	}()
+	select {
+	case <-got:
+		t.Fatal("helper took the lock while this process held it")
+	case <-time.After(700 * time.Millisecond):
+	}
+	unlock()
+	select {
+	case <-got:
+	case <-time.After(10 * time.Second):
+		t.Fatal("helper never got the lock after release")
+	}
+	_ = cmd.Wait()
+}
 
 func TestLockUnlockRelock(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "x.lock")
