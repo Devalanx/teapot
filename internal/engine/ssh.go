@@ -178,10 +178,6 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			host = r.User + "@" + host
 		}
 		need := Need{Kind: "ssh", Service: r.Service, Env: r.Env, Host: host, Code: e.sshCode(r)}
-		if e.Declined(need) {
-			return e.sshLog(r, "", &SSHResult{Decision: "deny", Message: declinedMsg("server " + host)}), nil
-		}
-		e.recordNeed(need)
 		ready := func() bool {
 			nr, ok := e.sshReady(orig)
 			if ok {
@@ -189,15 +185,11 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			}
 			return ok
 		}
-		if !e.waitFor(ctx, func() bool { return e.Declined(need) || ready() }) {
-			return e.sshLog(r, "", &SSHResult{Decision: "setup",
-				Message: fmt.Sprintf("%s/%s is not set up yet. Teapot opened its window for the user to add this server (host, user, key or password). "+
-					"Tell the user, and call again with the same arguments once they've saved it.", r.Service, r.Env)}), nil
+		notReady := fmt.Sprintf("%s/%s is not set up yet. Teapot opened its window for the user to add this server (host, user, key or password). "+
+			"Tell the user, and call again with the same arguments once they've saved it.", r.Service, r.Env)
+		if s := e.gateSetup(ctx, need, "server "+host, ready, notReady); s != nil {
+			return e.sshLog(r, "", &SSHResult{Decision: s.Decision, Message: s.Message}), nil
 		}
-		if e.Declined(need) {
-			return e.sshLog(r, "", &SSHResult{Decision: "deny", Message: declinedMsg("server " + host)}), nil
-		}
-		e.DismissNeed(need) // answered (a timed-out one stays so the user can finish; Decline refuses it)
 		env, _ = e.store.GetEnv(r.Service, r.Env)
 	}
 	target := env.SSH.User + "@" + env.SSH.Addr
@@ -206,16 +198,17 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			Message: fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)}), nil
 	}
 
-	// Policy. A command that carries a secret is never auto-run, at any access level:
-	// once a secret is on a remote shell, the remote can transform and print it
-	// (rev, od, sed, cut …) in ways redaction can't catch, so a human must see the
-	// command. A session/always grant keeps repeats of the same command quiet.
+	// Policy, approval and secrets: the shared gate (gate.go). Sudo's password line
+	// is Teapot-placed (Refs only — sudo stays automatic at Full); secrets the agent
+	// put in stdin are AgentRefs (the remote can echo them back transformed, so a
+	// human must see the command, even at Full). Commands naming credential files
+	// ask below Full: masking can't catch a key read in any form but plain PEM.
 	sudoLine := ""
 	if r.Sudo { // password line first; -k makes sudo always read it (no cached timestamp)
 		sudoLine = "{{secret." + e.sudoSecretName(r.Service, r.Env) + "}}\n"
 	}
 	refs := refNames(sudoLine)
-	var stdinRefs []string // secrets the AGENT placed: the remote can echo them back transformed
+	var stdinRefs []string
 	if !r.rawStdin {
 		stdinRefs = refNames(r.Stdin)
 		refs = append(refs, stdinRefs...)
@@ -224,67 +217,19 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 	if r.effect != nil {
 		effect = *r.effect
 	}
-	decision := policy.Decide(env.Access, effect)
-	// A command that names credential files (keys, shadow, .env, cloud creds) also
-	// asks: masking can't catch a key read in any form but plain PEM.
-	credRead := policy.TouchesCredentials(r.Command)
-	if (len(refs) > 0 || r.alwaysAsk || credRead) && decision == policy.Allow && env.Access != policy.Full {
-		decision = policy.AskHuman
+	g := gateCall{
+		Kind: "ssh", Service: r.Service, Env: r.Env, Code: e.sshCode(r), Target: target, What: "command",
+		Access: env.Access, Effect: effect, Refs: refs, AgentRefs: stdinRefs,
+		TouchesCreds: policy.TouchesCredentials(r.Command), AlwaysAsk: r.alwaysAsk, ForceAsk: r.forceAsk,
 	}
-	// Even at Full: a secret the agent put in stdin, or overwriting a local file,
-	// always needs a human. Full skips approval for commands, never for these.
-	// (Sudo alone stays automatic at Full — Teapot feeds the password to sudo itself.)
-	if (len(stdinRefs) > 0 || r.forceAsk) && decision == policy.Allow {
-		decision = policy.AskHuman
+	stop := func(s *gateStop) *SSHResult {
+		return e.sshLog(r, target, &SSHResult{Decision: s.Decision, Target: target, PendingID: s.PendingID, Message: s.Message})
 	}
-	switch decision {
-	case policy.Deny:
-		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: "the environment's access level forbids this command"}), nil
-	case policy.AskHuman:
-		code := e.sshCode(r)
-		if !e.consumeApproval(r.Service, r.Env, code) {
-			cr := CallRequest{Code: code, Service: r.Service, Env: r.Env, Method: "SSH", URL: "ssh://" + target}
-			pid := e.recordPending(cr, target, code) // the code IS the exact command
-			approved, denied := e.waitApproval(ctx, r.Service, r.Env, code, pid)
-			if denied {
-				return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: "the user denied this command"}), nil
-			}
-			if !approved {
-				return e.sshLog(r, target, &SSHResult{Decision: "ask", Target: target, PendingID: pid,
-					Message: "the user didn't approve this command in time — tell them; retry the same command to ask again"}), nil
-			}
-		}
+	if s := e.gateApprove(ctx, g); s != nil {
+		return stop(s), nil
 	}
-
-	// Credentials and stdin secrets. Missing ones open the Teapot window and wait.
-	missing := e.sshMissing(r.Service, r.Env, refs)
-	if len(missing) > 0 {
-		var asked []Need
-		for _, m := range missing {
-			asked = append(asked, Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: m, Code: e.sshCode(r)})
-		}
-		anyDeclined := func() string {
-			for _, n := range asked {
-				if e.Declined(n) {
-					return n.Secret
-				}
-			}
-			return ""
-		}
-		if d := anyDeclined(); d != "" {
-			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: declinedMsg(d + " for " + r.Service + "/" + r.Env)}), nil
-		}
-		for _, n := range asked {
-			e.recordNeed(n)
-		}
-		ok := e.waitFor(ctx, func() bool { return anyDeclined() != "" || len(e.sshMissing(r.Service, r.Env, refs)) == 0 })
-		if d := anyDeclined(); d != "" {
-			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: declinedMsg(d + " for " + r.Service + "/" + r.Env)}), nil
-		}
-		if !ok {
-			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
-				Message: fmt.Sprintf("secret(s) %v not set for %s/%s — the user was asked to enter them in Teapot; retry after they do", missing, r.Service, r.Env)}), nil
-		}
+	if s := e.gateSecrets(ctx, g, func() []string { return e.sshMissing(r.Service, r.Env, refs) }); s != nil {
+		return stop(s), nil
 	}
 	auth := sshexec.Auth{}
 	if env.SSH.KeyFile != "" { // a key the user picked from ~/.ssh, read per call
@@ -330,38 +275,20 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 		return e.sshLog(r, target, &SSHResult{Decision: "allow", Target: target, Message: msg}), nil
 	}
 
-	// Capture BEFORE masking: stored values register with the redactor, so the
-	// output below comes back with them masked.
+	// Capture before masking, then mask: the shared gate (gate.go).
 	exit := out.ExitCode
 	res := &SSHResult{Decision: "allow", Target: target, ExitCode: &exit, Truncated: out.Truncated, Untrusted: true}
-	for _, c := range caps {
-		m := c.re.FindStringSubmatch(string(out.Stdout))
-		if m == nil {
-			continue
-		}
-		val := m[0]
-		if len(m) > 1 {
-			val = m[1]
-		}
-		if err := e.storeCaptured(r.Service, r.Env, c.name, val); err != nil {
-			res.Message = joinMsg(res.Message, err.Error())
-			continue
-		}
-		res.Captured = append(res.Captured, c.name)
+	o := e.gateOutput(r.Service, r.Env, caps, out.Stdout, out.Stderr)
+	for _, m := range o.Errs {
+		res.Message = joinMsg(res.Message, m)
 	}
-	for _, blob := range [][]byte{out.Stdout, out.Stderr} {
-		for _, pk := range privateKeyPEM.FindAllString(string(blob), -1) {
-			if name, err := e.storeAuto(r.Service, r.Env, pk); err == nil {
-				res.Captured = append(res.Captured, name)
-			}
-		}
-	}
-	stdout := e.red.Mask(string(out.Stdout))
+	res.Captured = o.Captured
+	stdout := o.Stdout
 	if r.binaryOut && !utf8.ValidString(stdout) {
 		stdout, res.Encoding = base64.StdEncoding.EncodeToString([]byte(stdout)), "base64"
 	}
 	res.Stdout, res.StdoutHandle = e.page(stdout)
-	res.Stderr, res.StderrHandle = e.page(e.red.Mask(string(out.Stderr)))
+	res.Stderr, res.StderrHandle = e.page(o.Stderr)
 	if res.StdoutHandle != "" || res.StderrHandle != "" {
 		res.Message = joinMsg(res.Message, "output is longer than shown — read the rest with result_read")
 	}
