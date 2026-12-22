@@ -2,7 +2,8 @@ package vault
 
 import (
 	"os"
-	"syscall"
+
+	"github.com/elitesoft/teapot/internal/flock"
 )
 
 // MemPersister keeps the blob in memory. For tests and ephemeral use.
@@ -34,15 +35,5 @@ func (f FilePersister) Save(b []byte) error {
 	return os.Rename(tmp, f.Path)
 }
 
-// Lock takes an exclusive cross-process lock (flock) for a read-modify-write.
-func (f FilePersister) Lock() (func(), error) {
-	lf, err := os.OpenFile(f.Path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
-		lf.Close()
-		return nil, err
-	}
-	return func() { _ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN); lf.Close() }, nil
-}
+// Lock takes an exclusive cross-process lock for a read-modify-write.
+func (f FilePersister) Lock() (func(), error) { return flock.Lock(f.Path + ".lock") }

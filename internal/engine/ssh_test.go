@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -500,7 +502,8 @@ func TestSSHCopy(t *testing.T) {
 	res, err = e.SSHCopy(ctx, d)
 	got, _ := os.ReadFile(dst)
 	st, _ := os.Stat(dst)
-	if err != nil || string(got) != "ran: cat -- '/etc/x'\n" || st.Mode().Perm() != 0o600 || res.Stdout != "" {
+	wantPerm := st != nil && (runtime.GOOS == "windows" || st.Mode().Perm() == 0o600) // Windows has no Unix modes
+	if err != nil || string(got) != "ran: cat -- '/etc/x'\n" || !wantPerm || res.Stdout != "" {
 		t.Fatalf("download: %v %+v %q %v", err, res, got, st.Mode())
 	}
 	// refuses to clobber without overwrite; relative local path refused
@@ -536,7 +539,7 @@ func TestSSHKeyFileFromSSHDir(t *testing.T) {
 	if len(keys) != 1 || keys[0].Name != "id_ed25519" || keys[0].Fingerprint != ssh.FingerprintSHA256(pub) || keys[0].Comment != "me@laptop" || keys[0].Encrypted {
 		t.Fatalf("keys: %+v", keys)
 	}
-	if h := e.ConfigHint("10.1.2.3"); h.User != "deploy" || h.Port != "2200" || !strings.HasSuffix(h.KeyPath, "/.ssh/id_ed25519") {
+	if h := e.ConfigHint("10.1.2.3"); h.User != "deploy" || h.Port != "2200" || !strings.HasSuffix(h.KeyPath, filepath.FromSlash("/.ssh/id_ed25519")) {
 		t.Fatalf("hint by HostName: %+v", h)
 	}
 	if h := e.ConfigHint("web1"); h.User != "deploy" {

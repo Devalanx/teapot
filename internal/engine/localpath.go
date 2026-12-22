@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -30,26 +31,33 @@ func checkLocal(path string, write bool) (string, error) {
 	}
 
 	home, _ := os.UserHomeDir()
+	if h, err := filepath.EvalSymlinks(home); err == nil {
+		home = h // same normal form as real
+	}
 	denied := []string{"/proc", "/sys", "/dev", "/etc/shadow", "/etc/sudoers", "/etc/ssh"}
 	if d := os.Getenv("TEAPOT_DIR"); d != "" {
 		denied = append(denied, d)
 	}
+	// Compare in fold form where the file system ignores case (Windows), so a
+	// differently-cased path can't slip past the rules.
+	cmp, cmpHome := foldPath(real), foldPath(home)
 	if home != "" {
 		// every dotfile/dot-dir directly in $HOME: .ssh, .config (Teapot's vault),
 		// .claude, .local/bin, .aws, .kube, .gnupg, .netrc, .bashrc, histories …
-		if rel, err := filepath.Rel(home, real); err == nil && rel != "." && !strings.HasPrefix(rel, "..") &&
+		if rel, err := filepath.Rel(cmpHome, cmp); err == nil && rel != "." && !strings.HasPrefix(rel, "..") &&
 			strings.HasPrefix(strings.Split(rel, string(filepath.Separator))[0], ".") {
 			return "", fmt.Errorf("%s is in a protected location (dotfiles and dot-folders in your home: keys, credentials, settings) — Teapot won't copy it", path)
 		}
 	}
 	for _, d := range denied {
-		if real == d || strings.HasPrefix(real, d+string(filepath.Separator)) {
+		d = foldPath(d)
+		if cmp == d || strings.HasPrefix(cmp, d+string(filepath.Separator)) {
 			return "", fmt.Errorf("%s is in a protected location — Teapot won't copy it", path)
 		}
 	}
 	if write {
 		ok := real == "/tmp" || strings.HasPrefix(real, "/tmp/")
-		if home != "" && strings.HasPrefix(real, home+string(filepath.Separator)) {
+		if home != "" && strings.HasPrefix(cmp, cmpHome+string(filepath.Separator)) {
 			ok = true
 		}
 		if !ok {
@@ -57,4 +65,13 @@ func checkLocal(path string, write bool) (string, error) {
 		}
 	}
 	return real, nil
+}
+
+// foldPath is the form paths are compared in: lower-cased on Windows, whose file
+// system ignores case; unchanged elsewhere.
+func foldPath(p string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(p)
+	}
+	return p
 }
