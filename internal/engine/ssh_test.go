@@ -33,6 +33,22 @@ func sshEngine(t *testing.T, access policy.Access) (*Engine, *sshtest.Server) {
 	return e, srv
 }
 
+// AC-4: a disabled environment refuses every call and runs nothing.
+func TestSSHDisabledEnvRefused(t *testing.T) {
+	e, _ := sshEngine(t, policy.Full)
+	e.SetSecret("web", "prod", SSHPasswordName, "hunter2pw")
+	if err := e.SetEnvEnabled("web", "prod", false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.SSHExec(context.Background(), SSHRequest{Service: "web", Env: "prod", Command: "uptime"})
+	if err != nil || res.Decision != "deny" || !strings.Contains(res.Message, "is disabled") || res.ExitCode != nil || res.Stdout != "" {
+		t.Fatalf("disabled env must refuse: %v %+v", err, res)
+	}
+	if a := e.Activity(store.ActivityFilter{Service: "web"}); len(a) != 1 || a[0].Decision != "deny" {
+		t.Fatalf("the refusal must be logged once: %+v", a)
+	}
+}
+
 func TestSSHRunsAndMasksStdinSecret(t *testing.T) {
 	e, _ := sshEngine(t, policy.Open)
 	e.SetSecret("web", "prod", SSHPasswordName, "hunter2pw")
