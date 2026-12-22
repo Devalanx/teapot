@@ -86,6 +86,7 @@ function createWindow() {
     width: 1100,
     height: 760,
     title: 'Teapot',
+    icon: path.join(__dirname, 'icon.png'),
     backgroundColor: '#0f1115',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
