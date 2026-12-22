@@ -4,8 +4,9 @@ import (
 	"encoding/json"
 	"os"
 	"sync"
-	"syscall"
 	"time"
+
+	"github.com/elitesoft/teapot/internal/flock"
 )
 
 // snapshot is the serializable form of the whole store.
@@ -166,18 +167,8 @@ func (f *File) persist() error {
 	return nil
 }
 
-// lockFile takes an exclusive advisory lock (flock) on path.
-func lockFile(path string) (func(), error) {
-	lf, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
-	}
-	if err := syscall.Flock(int(lf.Fd()), syscall.LOCK_EX); err != nil {
-		lf.Close()
-		return nil, err
-	}
-	return func() { _ = syscall.Flock(int(lf.Fd()), syscall.LOCK_UN); lf.Close() }, nil
-}
+// lockFile takes an exclusive advisory lock on path.
+func lockFile(path string) (func(), error) { return flock.Lock(path) }
 
 func (f *File) UpsertService(name string) (svc *Service, err error) {
 	err = f.mutate(func() error { svc, err = f.Memory.UpsertService(name); return err })
