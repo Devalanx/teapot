@@ -38,6 +38,7 @@ type envDTO struct {
 	Hosts    []string            `json:"hosts"`
 	Disabled bool                `json:"disabled"`
 	SSH      string              `json:"ssh,omitempty"`   // user@host:port for an SSH target
+	Via      string              `json:"via,omitempty"`   // jump host "service/env"
 	Login    *engine.SSHUserInfo `json:"login,omitempty"` // SSH login details (no secret values)
 	Secrets  []secretDTO         `json:"secrets"`
 }
@@ -82,6 +83,9 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			ed := envDTO{Name: name, Access: ev.Access.String(), Hosts: hosts, Disabled: ev.Disabled, Secrets: secrets}
 			if ev.SSH != nil {
 				ed.SSH = ev.SSH.User + "@" + ev.SSH.Addr
+				if ev.SSH.Via != nil {
+					ed.Via = ev.SSH.Via.String()
+				}
 				if u, ok := s.eng.SSHUser(svc.Name, name); ok {
 					ed.Login = &u
 				}

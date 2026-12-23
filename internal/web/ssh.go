@@ -11,12 +11,16 @@ import (
 
 	"github.com/elitesoft/teapot/internal/engine"
 	"github.com/elitesoft/teapot/internal/sshexec"
+	"github.com/elitesoft/teapot/internal/store"
 )
 
 // handleSSHHostKey connects to addr (no auth) and returns the server's host key and
 // its SHA256 fingerprint, for the human to compare before trusting it.
 func (s *Server) handleSSHHostKey(w http.ResponseWriter, r *http.Request) {
-	var b struct{ Addr string }
+	var b struct {
+		Addr string
+		Via  *store.ViaRef // jump host, nil = direct
+	}
 	if !decode(w, r, &b) {
 		return
 	}
@@ -27,7 +31,7 @@ func (s *Server) handleSSHHostKey(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	k, err := sshexec.FetchHostKey(ctx, joinAddr(host, port))
+	k, err := s.eng.FetchHostKey(ctx, joinAddr(host, port), b.Via)
 	if err != nil {
 		http.Error(w, "could not reach "+b.Addr+": "+err.Error(), http.StatusBadGateway)
 		return
@@ -111,6 +115,7 @@ func (s *Server) handleSSHSetup(w http.ResponseWriter, r *http.Request) {
 		Password, Key, KeyPassphrase, SudoPassword string
 		Environment                                string
 		KeyName                                    string // a key in ~/.ssh, by file name
+		ViaService, ViaEnv                         string // jump host; both empty = direct
 	}
 	if !decode(w, r, &b) {
 		return
@@ -133,12 +138,17 @@ func (s *Server) handleSSHSetup(w http.ResponseWriter, r *http.Request) {
 		}
 		keyFile = p
 	}
-	// Re-check the key against the server — unless this is an edit of a user whose
-	// server and pinned key are unchanged (so a password can be changed offline).
-	if !s.eng.PinnedMatches(b.Service, addr, strings.TrimSpace(b.HostKey), nil) {
+	var via *store.ViaRef
+	if b.ViaService != "" || b.ViaEnv != "" {
+		via = &store.ViaRef{Service: b.ViaService, Env: b.ViaEnv}
+	}
+	// Re-check the key against the server, over the chosen route — unless this is an
+	// edit of a user whose server, route and pinned key are unchanged (so a password
+	// can be changed offline).
+	if !s.eng.PinnedMatches(b.Service, addr, strings.TrimSpace(b.HostKey), via) {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		k, err := sshexec.FetchHostKey(ctx, addr)
+		k, err := s.eng.FetchHostKey(ctx, addr, via)
 		if err != nil {
 			http.Error(w, "could not reach "+addr+": "+err.Error(), http.StatusBadGateway)
 			return
@@ -151,6 +161,7 @@ func (s *Server) handleSSHSetup(w http.ResponseWriter, r *http.Request) {
 	err := s.eng.SetupSSH(engine.SSHSetup{
 		Service: b.Service, Env: b.Env, Addr: addr, User: b.User, HostKey: b.HostKey, Access: b.Access,
 		Password: b.Password, Key: b.Key, KeyPassphrase: b.KeyPassphrase, SudoPassword: b.SudoPassword, KeyFile: keyFile, Environment: b.Environment,
+		ViaService: b.ViaService, ViaEnv: b.ViaEnv,
 	})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

@@ -81,7 +81,9 @@ func (e *Engine) viaUsers(service, env string) []string {
 	return out
 }
 
-func sameVia(a, b *store.ViaRef) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
+func sameVia(a, b *store.ViaRef) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
 
 // SSHVia is the jump host of service/env (nil = direct).
 func (e *Engine) SSHVia(service, env string) *store.ViaRef {

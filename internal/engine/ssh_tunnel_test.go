@@ -214,7 +214,7 @@ func TestSSHHopLockedDuringApprovalWait(t *testing.T) {
 		for i := 0; i < 200; i++ {
 			if p := e.Pendings(); len(p) > 0 {
 				e.SetAccess("bastion", "ops", policy.Locked) // locked mid-wait…
-				e.Approve(p[0].ID, "once", 0)               // …then the human approves
+				e.Approve(p[0].ID, "once", 0)                // …then the human approves
 				return
 			}
 			time.Sleep(20 * time.Millisecond)

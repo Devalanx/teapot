@@ -352,11 +352,14 @@ function sshForm(n){
   const pwHint = editing&&lg.has_password ? '•••••••• saved — type to replace' : '';
   const sudoHint = editing&&lg.has_sudo ? '•••••••• saved — type to replace' : 'optional — if different from the login password';
   const isKey = editing ? lg.auth==='key' : false;
+  const sib=(svc(n.service)||{envs:[]}).envs.find(e=>e.via); // add-user: same server, same route
+  const curVia = n.via || (mode==='add-user' && sib ? sib.via : '');
   return `<div class="item" data-f="ssh|${esc(n.service)}|${esc(n.env||'')}|${esc(n.host||'')}" data-mode="${mode}" data-env="${esc(editing?n.env:'')}" data-haspw="${lg.has_password?1:''}" data-keyname="${esc(lg.key_name||'')}" style="display:block">
   <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="lt" title="Decline — the agent is told you refused and won't ask again for 30 minutes" onclick="dismissNeed({kind:'ssh',service:'${js(n.service)}',env:'${js(n.env||'')}',host:'${js(n.host||'')}'})">Decline</button>`:''}</div>
   <div style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:7px 10px;align-items:center;max-width:640px">
     <span class="mut">Name</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-svc" value="${esc(n.service||'')}" placeholder="e.g. web-prod or vpn" style="flex:1;min-width:0" ${srvLocked?'readonly':''} oninput="sshFieldOk(this)"><span class="mut">env</span>${envSel}</span>
     <span class="mut">Server</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(t.host||(pinned?splitHost(pinned.addr).host:''))}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sshKeyReset('${js(id)}');sshFieldOk(this)"><span class="mut">port</span><input id="${id}-port" value="${esc(t.port||(pinned?splitHost(pinned.addr).port:'')||'22')}" style="width:62px" inputmode="numeric" oninput="sshKeyReset('${js(id)}')"><button class="lt" onclick="sshFetchKey('${js(id)}')">Check host key</button></span>
+    <span class="mut">Through</span><span><select id="${id}-via" style="width:100%;min-width:0" onchange="sshKeyReset('${js(id)}')" title="Reach this server through another SSH server (a jump host). The agent never gets a tunnel or port."><option value="">— direct —</option>${viaOptions(curVia, {service:n.service, env:n.env})}</select></span>
     <span class="mut">Username</span><span><input id="${id}-user" value="${esc(n.user||t.user)}" placeholder="login user on the server, e.g. root or ubuntu" style="width:100%" ${editing?'readonly':''} oninput="sshFieldOk(this)" autocomplete="off"></span>
     <span class="mut">Host key</span>${keyBox}
     <span class="mut">Login with</span><span><label><input type="radio" name="${id}-how" value="pw" ${isKey?'':'checked'} onchange="sshHow('${js(id)}')"> password</label> &nbsp; <label><input type="radio" name="${id}-how" value="key" ${isKey?'checked':''} onchange="sshHow('${js(id)}')"> private key</label></span>
@@ -382,6 +385,13 @@ function sshAddr(id){ // host[:port] for the API (the username goes separately)
   const h=document.getElementById(id+'-host').value.trim(), p=document.getElementById(id+'-port').value.trim()||'22';
   return (h.includes(':')?'['+h+']':h)+':'+p;
 }
+// Jump hosts: set-up SSH users of other servers, as "service/env".
+function viaOptions(cur, self){
+  return STATE.services.filter(s=>s.kind==='ssh').flatMap(s=>s.envs.filter(e=>e.ssh && !(s.name===self.service && e.name===self.env))
+    .map(e=>{ const v=s.name+'/'+e.name; return `<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(v)} — ${esc(e.ssh)}</option>`; })).join('');
+}
+function viaOf(id){ const el=document.getElementById(id+'-via'), v=el?el.value:''; const i=v.indexOf('/');
+  return i<0 ? null : {service:v.slice(0,i), env:v.slice(i+1)}; }
 function sshFieldBad(el){ el.style.borderColor='var(--warn)'; el.style.boxShadow='0 0 0 3px rgba(217,119,6,.18)'; el.focus(); }
 function sshFieldOk(el){ el.style.borderColor=''; el.style.boxShadow=''; }
 // Key mode: pick a key from ~/.ssh by NAME. The key itself is never shown or sent here.
@@ -419,7 +429,7 @@ async function sshFetchKey(id){
   const box=document.getElementById(id+'-key'), hostEl=document.getElementById(id+'-host');
   if(!hostEl.value.trim()){ sshFieldBad(hostEl); sshMsg(id,'Enter the server\'s host name or IP.',true); return false; }
   box.textContent='connecting…';
-  try{ const r=await api('POST','/api/ssh/hostkey',{addr:sshAddr(id)});
+  try{ const r=await api('POST','/api/ssh/hostkey',{addr:sshAddr(id), via:viaOf(id)});
     box.dataset.key=r.key; box.className='';
     box.innerHTML=`<span class="mono">${esc(r.type)} ${esc(r.fingerprint)}</span><br><label><input type="checkbox" id="${id}-trust" onchange="if(this.checked) sshMsg('${js(id)}','Key trusted — press Save.')"> I trust this server's key</label> <span class="mut" style="font-size:12px">(compare with <span class="mono">ssh-keygen -lf /etc/ssh/ssh_host_*_key.pub</span> on the server)</span>`;
     return true;
@@ -449,6 +459,7 @@ async function sshSave(id){
   const body={service:v('svc').trim(),env:it.dataset.env||v('user').trim(),addr:sshAddr(id),user:v('user').trim(),hostKey:box.dataset.key,
     environment:v('envsel'),access:v('acc'),password:key?'':v('pw'),keyPassphrase:key?v('kp'):'',sudoPassword:v('sudo')};
   if(key) body.keyName=v('ks');
+  const via=viaOf(id); body.viaService=via?via.service:''; body.viaEnv=via?via.env:'';
   const btn=el('save'); btn.disabled=true; sshMsg(id,'Saving…');
   try{ await api('POST','/api/ssh/setup',body); }
   catch(e){ btn.disabled=false; sshMsg(id,'Not saved: '+e.message.trim(),true); return; }
@@ -546,7 +557,7 @@ function renderUsers(){
     + (extra.length?`<div class="card"><div class="mut" style="margin-bottom:8px">Secrets stored for commands (used as <span class="mono">{{secret.NAME}}</span>; values never shown)</div>${extra.map(x=>`<span class="hostchip mono">${esc(x.user)} · ${esc(x.name)}<button class="hx" title="delete" onclick="delSSHSecret('${js(x.env)}','${js(x.name)}')">${XMARK}</button></span>`).join(' ')}</div>`:'');
 }
 function editSSHUser(env){ const s=svc(CUR), e=s.envs.find(x=>x.name===env); if(!e) return;
-  openSSH({mode:'edit', service:CUR, env, user:e.ssh.split('@')[0], host:e.ssh, login:e.login, access:e.access, environment:s.environment}); }
+  openSSH({mode:'edit', service:CUR, env, user:e.ssh.split('@')[0], host:e.ssh, login:e.login, access:e.access, environment:s.environment, via:e.via}); }
 function addSSHUser(){ const s=svc(CUR), e=s&&s.envs.find(x=>x.ssh); openSSH({mode:'add-user', service:CUR, host:e?e.ssh.split('@').slice(1).join('@'):'', environment:s&&s.environment}); }
 async function delSSHUser(env,u){ if(!confirm('Remove user "'+u+'" from '+CUR+'? Its password, key choice and access level are deleted.')) return;
   try{ await api('POST','/api/ssh/user-delete',{service:CUR,env}); }catch(e){ toast(e.message); return; } toast(u+' removed'); load(); }
