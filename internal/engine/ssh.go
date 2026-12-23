@@ -209,6 +209,25 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			Message: fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)}), nil
 	}
 
+	// Jump hosts (spec §2): the chain is checked before the waits below and again
+	// right before dialing, and each hop obeys its own env's availability. Only the
+	// target's access level decides approval.
+	chainFor := func() ([]viaHop, *SSHResult) {
+		chain, err := e.walkVia(store.ViaRef{Service: r.Service, Env: r.Env}, env.SSH.Via)
+		if err != nil {
+			return nil, e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
+				Message: err.Error() + " — ask the user to fix this server's \"Through\" setting in the Teapot window"})
+		}
+		if msg := hopsUnavailable(chain); msg != "" {
+			return nil, e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: msg})
+		}
+		return chain, nil
+	}
+	chain, refused := chainFor()
+	if refused != nil {
+		return refused, nil
+	}
+
 	// Policy, approval and secrets: the shared gate (gate.go). Sudo's password line
 	// is Teapot-placed (Refs only — sudo stays automatic at Full); secrets the agent
 	// put in stdin are AgentRefs (the remote can echo them back transformed, so a
@@ -242,7 +261,24 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 	if s := e.gateSecrets(ctx, g, func() []string { return e.sshMissing(r.Service, r.Env, refs) }); s != nil {
 		return stop(s), nil
 	}
+	for _, h := range chain { // a hop's missing login opens a need for THAT hop (AC-23a)
+		hg := gateCall{Kind: "ssh", Service: h.ref.Service, Env: h.ref.Env, Code: g.Code,
+			Target: h.env.SSH.User + "@" + h.env.SSH.Addr, What: g.What}
+		if s := e.gateSecrets(ctx, hg, func() []string { return e.sshMissing(h.ref.Service, h.ref.Env, nil) }); s != nil {
+			return stop(s), nil
+		}
+	}
 	auth, err := e.sshAuth(r.Service, r.Env, env)
+	if err != nil {
+		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
+			Message: err.Error() + " — ask the user to pick another key in the Teapot window"}), nil
+	}
+	// The waits above can last Config.Wait: a hop may have been locked, disabled or
+	// re-pinned meanwhile, so dial with a freshly checked chain.
+	if chain, refused = chainFor(); refused != nil {
+		return refused, nil
+	}
+	dialer, err := e.dialerFor(env.SSH.Addr, "22", chain)
 	if err != nil {
 		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
 			Message: err.Error() + " — ask the user to pick another key in the Teapot window"}), nil
@@ -266,9 +302,18 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 	if r.Sudo {
 		command = "sudo -k -S -p '' -- sh -c " + shQuote(command)
 	}
-	out, err := sshexec.Exec(ctx, sshexec.Target{Addr: env.SSH.Addr, User: env.SSH.User, HostKey: env.SSH.HostKey},
+	out, err := sshexec.Exec(ctx, sshexec.Target{Addr: env.SSH.Addr, User: env.SSH.User, HostKey: env.SSH.HostKey, Dial: dialer.DialContext},
 		auth, sshexec.Request{Command: command, Stdin: stdin, Timeout: r.Timeout, StdinReader: r.stdinFrom, StdoutWriter: r.stdoutTo})
 	if err != nil {
+		var he *hopError
+		if errors.As(err, &he) { // spec "Dependency down": connection failed, no retry
+			msg := "connection failed: " + e.red.Mask(he.Error())
+			if strings.Contains(he.Error(), "host key mismatch") {
+				msg += " — the jump host's host key CHANGED (possible man-in-the-middle). Do not retry; tell the user to verify " +
+					he.hop + " and set it up again in the Teapot window."
+			}
+			return e.sshLog(r, target, &SSHResult{Decision: "allow", Target: target, Message: msg}), nil
+		}
 		msg := "ssh error: " + e.red.Mask(err.Error())
 		if strings.Contains(err.Error(), "host key mismatch") {
 			msg += " — the server's host key CHANGED (possible man-in-the-middle). Do not retry; tell the user to verify the server and set it up again in the Teapot window (call ssh_setup)."
