@@ -16,12 +16,17 @@ import (
 	"golang.org/x/crypto/ssh"
 )
 
+// DialFunc opens a TCP connection to addr (host:port). nil means a direct dial.
+// The engine passes one that goes through jump hosts.
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
 // Target is where to connect. HostKey is the pinned server key in authorized_keys
-// form ("ssh-ed25519 AAAA..."); it is required.
+// form ("ssh-ed25519 AAAA..."); it is required. Dial is how to reach Addr.
 type Target struct {
 	Addr    string // host or host:port (default port 22)
 	User    string
 	HostKey string
+	Dial    DialFunc // nil = direct TCP
 }
 
 // Auth is the credential. Set Key (PEM private key, optional KeyPassphrase) or
@@ -54,9 +59,41 @@ type Result struct {
 	Truncated bool
 }
 
+// Connect dials t (through t.Dial when set) and logs in. The caller closes the
+// client; its DialContext opens direct-tcpip channels (the next hop).
+func Connect(ctx context.Context, t Target, a Auth) (*ssh.Client, error) {
+	cfg, err := clientConfig(t, a)
+	if err != nil {
+		return nil, err
+	}
+	return dial(ctx, t.Addr, t.Dial, cfg)
+}
+
 // Exec dials, authenticates against the pinned host key, runs the command, and
 // returns its output.
 func Exec(ctx context.Context, t Target, a Auth, r Request) (*Result, error) {
+	cfg, err := clientConfig(t, a)
+	if err != nil {
+		return nil, err
+	}
+	if r.Timeout <= 0 {
+		r.Timeout = 60 * time.Second
+	}
+	if r.MaxOutput <= 0 {
+		r.MaxOutput = 1 << 20
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
+	defer cancel()
+
+	client, err := dial(ctx, t.Addr, t.Dial, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return run(ctx, client, r)
+}
+
+// clientConfig checks the pinned key and credential and builds the SSH config.
+func clientConfig(t Target, a Auth) (*ssh.ClientConfig, error) {
 	if strings.TrimSpace(t.HostKey) == "" {
 		return nil, errors.New("no pinned host key")
 	}
@@ -86,21 +123,11 @@ func Exec(ctx context.Context, t Target, a Auth, r Request) (*Result, error) {
 	if len(methods) == 0 {
 		return nil, errors.New("no SSH credential (key or password)")
 	}
-	if r.Timeout <= 0 {
-		r.Timeout = 60 * time.Second
-	}
-	if r.MaxOutput <= 0 {
-		r.MaxOutput = 1 << 20
-	}
-	ctx, cancel := context.WithTimeout(ctx, r.Timeout)
-	defer cancel()
+	return &ssh.ClientConfig{User: t.User, Auth: methods, HostKeyCallback: ssh.FixedHostKey(pk)}, nil
+}
 
-	client, err := dial(ctx, t.Addr, &ssh.ClientConfig{
-		User: t.User, Auth: methods, HostKeyCallback: ssh.FixedHostKey(pk), Timeout: r.Timeout,
-	})
-	if err != nil {
-		return nil, err
-	}
+// run executes r on a connected client and closes it.
+func run(ctx context.Context, client *ssh.Client, r Request) (*Result, error) {
 	defer client.Close()
 	sess, err := client.NewSession()
 	if err != nil {
@@ -147,11 +174,15 @@ func Exec(ctx context.Context, t Target, a Auth, r Request) (*Result, error) {
 // FetchHostKey connects without authenticating and returns the server's host key,
 // for the human to confirm (trust-on-first-use with a human in the loop).
 func FetchHostKey(ctx context.Context, addr string) (ssh.PublicKey, error) {
+	return FetchHostKeyVia(ctx, addr, nil)
+}
+
+// FetchHostKeyVia is FetchHostKey over via (a jump-host dialer; nil = direct).
+func FetchHostKeyVia(ctx context.Context, addr string, via DialFunc) (ssh.PublicKey, error) {
 	var got ssh.PublicKey
 	stop := errors.New("got host key")
-	_, err := dial(ctx, addr, &ssh.ClientConfig{
-		User:    "teapot",
-		Timeout: 10 * time.Second,
+	_, err := dial(ctx, addr, via, &ssh.ClientConfig{
+		User: "teapot",
 		HostKeyCallback: func(_ string, _ net.Addr, k ssh.PublicKey) error {
 			got = k
 			return stop
@@ -191,24 +222,35 @@ func parseKey(pem []byte, passphrase string) (ssh.Signer, error) {
 	return ssh.ParsePrivateKey(pem)
 }
 
-func dial(ctx context.Context, addr string, cfg *ssh.ClientConfig) (*ssh.Client, error) {
-	if _, _, err := net.SplitHostPort(addr); err != nil {
-		addr = net.JoinHostPort(addr, "22")
+// WithPort adds port to addr when it has none ("host" → "host:22", "::1" → "[::1]:22").
+func WithPort(addr, port string) string {
+	if _, _, err := net.SplitHostPort(addr); err == nil {
+		return addr
 	}
-	var d net.Dialer
-	conn, err := d.DialContext(ctx, "tcp", addr)
+	return net.JoinHostPort(strings.Trim(addr, "[]"), port)
+}
+
+func dial(ctx context.Context, addr string, via DialFunc, cfg *ssh.ClientConfig) (*ssh.Client, error) {
+	addr = WithPort(addr, "22")
+	if via == nil {
+		var d net.Dialer
+		via = d.DialContext
+	}
+	conn, err := via(ctx, "tcp", addr)
 	if err != nil {
 		return nil, err
 	}
 	if dl, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(dl)
+		_ = conn.SetDeadline(dl) // a tunnel channel doesn't support deadlines: the watcher below covers it
 	}
+	stop := context.AfterFunc(ctx, func() { conn.Close() }) // bounds the handshake on any conn
 	c, chans, reqs, err := ssh.NewClientConn(conn, addr, cfg)
+	stop()
 	if err != nil {
 		conn.Close()
 		return nil, err
 	}
-	_ = conn.SetDeadline(time.Time{}) // handshake done; the ctx watcher bounds the rest
+	_ = conn.SetDeadline(time.Time{}) // handshake done; the ctx watcher in Exec bounds the rest
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
