@@ -139,3 +139,38 @@ func TestErrorResultHasNoNullStructuredContent(t *testing.T) {
 		t.Fatalf("leaked structuredContent:null: %s", raw)
 	}
 }
+
+// AC-22: no MCP tool takes a port to forward or a tunnel to open. Jump hosts are
+// the human's setting, never an agent argument.
+func TestNoToolForwardsPorts(t *testing.T) {
+	cs, ctx := connect(t, testEngine(t))
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tools.Tools) == 0 {
+		t.Fatal("no tools listed")
+	}
+	seen := 0
+	defer func() {
+		if seen == 0 {
+			t.Fatal("read no input parameters: the check would pass vacuously")
+		}
+	}()
+	for _, tl := range tools.Tools {
+		raw, _ := json.Marshal(tl.InputSchema)
+		var sch struct {
+			Properties map[string]any `json:"properties"`
+		}
+		json.Unmarshal(raw, &sch)
+		seen += len(sch.Properties)
+		for name := range sch.Properties {
+			n := strings.ToLower(name)
+			for _, bad := range []string{"port", "forward", "tunnel", "listen", "via", "jump"} {
+				if n == bad || strings.HasPrefix(n, bad+"_") || strings.HasSuffix(n, "_"+bad) {
+					t.Errorf("tool %s takes %q", tl.Name, name)
+				}
+			}
+		}
+	}
+}
