@@ -15,8 +15,10 @@
 **Decisions made in this plan (within the spec):**
 - `Via` is stored only on `SSHEndpoint` here. `WinRMEndpoint.Via` and `DBEndpoint.Via` arrive with their endpoints in plans 3 and 4, and use the same `walkVia` / `dialerFor`.
 - A chain is checked when it is saved (loops, length, hops must be set-up SSH servers) **and again at every call**, because editing a jump host later can make a dependent chain too long. The call-time error uses the same words.
-- A jump host that another server uses can't be deleted (`DeleteSSHUser` refuses and names the users).
-- The CLI (`teapot ssh add`) stays direct-only; jump hosts are chosen in the console.
+- A jump host that another server uses can't be deleted: `DeleteSSHUser` and `DeleteService` both refuse and name the users. Otherwise a later server saved under the same name would silently become their route.
+- The CLI (`teapot ssh add`) stays direct-only; jump hosts are chosen in the console. It refuses to re-pin a server that has a jump host, because it would read the key over a different route than calls use.
+- A pinned key is reused without re-fetching only when the server **and its jump host** are unchanged (`PinnedMatches` compares `Via` too).
+- Hops are checked twice in a call: before the approval and secret waits, and again right before dialing, so a hop locked or edited during a wait is never used with stale settings.
 - A hop that fails (unreachable, host key changed, login refused) or a target that a hop can't reach is reported as `connection failed: jump host <service/env> (<user@addr>): <masked error>`, per the spec's *Dependency down* row. Direct SSH keeps its current `ssh error: …` message (AC-18).
 
 **Follow-on plans (separate documents):** 3 SQL + `Connector` interface · 4 WinRM · 5 HTTP auth modes + GraphQL. Plans 3 and 4 re-run AC-23c with their own endpoints and default ports.
@@ -33,11 +35,12 @@ Every test carries its AC number(s) in a comment.
 | AC-20 | `TestDialerHopKeyChanged`; `TestSSHThroughChangedHopKey` |
 | AC-21 | `TestSetupViaRejectsLoopAndLongChains`; `TestSSHThroughTooLongChainAtCallTime` |
 | AC-22 | `TestNoToolForwardsPorts` (mcp); `TestNoListenerInConnectorCode` (engine) |
-| AC-23 | `TestSSHThroughLockedOrDisabledHop` |
+| AC-23 | `TestSSHThroughLockedOrDisabledHop`, `TestSSHHopLockedDuringApprovalWait`, `TestFetchHostKeyRefusesLockedHop` |
 | AC-23a | `TestSSHThroughHopMissingSecret` |
 | AC-23b | `TestSSHThroughTwoHops` (hop `ask`, target `open`, no pending) |
-| AC-23c | `TestDialerRefusesOtherAddresses` |
-| AC-18 | Task 6 Step 6 (SSH suite unchanged after the dial path moves) |
+| AC-23c | `TestDialerRefusesOtherAddresses`, `TestSSHIgnoresEnvHosts` |
+| AC-18 | Task 0 baseline compared in Task 6 Step 6 (whole engine and sshexec suites) |
+| Failure cases: *Dependency down*, *Partial failure* | `TestSSHThroughHopFailures` (hop unreachable, wrong hop password, target down behind a hop) |
 
 ## File structure
 
@@ -48,6 +51,9 @@ Every test carries its AC number(s) in a comment.
 | Modify `internal/sshexec/sshexec.go` | `DialFunc`, `Target.Dial`, `Connect`, `WithPort`, `FetchHostKeyVia`; handshake bounded by ctx on any conn. |
 | Modify `internal/sshexec/sshexec_test.go` | Exec and host-key fetch through a hop. |
 | Modify `internal/store/model.go` | `ViaRef`, `SSHEndpoint.Via`. |
+| Modify `internal/store/store.go` (`cloneService`) | Copy `Via`, so callers never share the stored pointer. |
+| Modify `internal/engine/engine.go` (`DeleteService`) | Refuse while another service goes through one of its envs. |
+| Modify `cmd/teapot/ssh.go` (`sshAdd`) | Refuse to re-pin a server that has a jump host. |
 | Modify `internal/store/store_test.go` | Old JSON loads; `via` round-trips. |
 | Create `internal/engine/via.go` | `walkVia`, `checkVia`, `hopsUnavailable`, `viaUsers`. |
 | Create `internal/engine/via_test.go` | Setup-time chain rules. |
@@ -59,6 +65,17 @@ Every test carries its AC number(s) in a comment.
 | Modify `internal/web/ssh.go`, `internal/web/api.go`, `internal/web/assets/index.html` | Through picker; host-key check and save through the jump host; `via` in state. |
 | Modify `internal/web/web_test.go` | Host key and setup through a jump host. |
 | Modify `internal/mcp/server_test.go` | No tool takes a port or a tunnel. |
+
+---
+
+### Task 0: Baseline for AC-18
+
+Tasks 2 and 5 rewrite `dial`, `Exec` and credential loading, so the baseline must be taken before any of them.
+
+- [ ] **Step 1: Record every engine and sshexec test result**
+
+Run: `go test ./internal/engine/ ./internal/sshexec/... -v -count=1 2>&1 | Select-String -Pattern "^\s*--- (PASS|FAIL|SKIP)" | ForEach-Object { $_.Line.Trim() -replace '\s*\(.*\)$','' } | Out-File $env:TEMP\teapot-baseline.txt`
+Expected: the file lists every test (no `-run` filter: tests such as `TestPrivateKeyNeverRevealed` don't have "SSH" in their names), all `PASS`.
 
 ---
 
@@ -619,6 +636,28 @@ type ViaRef struct {
 func (v ViaRef) String() string { return v.Service + "/" + v.Env }
 ```
 
+In `store.go` `cloneService`, inside `if v.SSH != nil { ssh := *v.SSH`, copy the pointer target too, so a caller changing a returned env can never rewrite the stored route:
+
+```go
+			if ssh.Via != nil {
+				via := *ssh.Via
+				ssh.Via = &via
+			}
+```
+
+Add to the test, after the round trip:
+
+```go
+	m := NewMemory()
+	m.UpsertService("app")
+	m.UpsertEnv("app", in)
+	got, _ := m.GetEnv("app", "deploy")
+	got.SSH.Via.Service = "changed"
+	if again, _ := m.GetEnv("app", "deploy"); again.SSH.Via.Service != "bastion" {
+		t.Fatal("a returned env shares Via with the store")
+	}
+```
+
 - [ ] **Step 4: Run the tests**
 
 Run: `go test ./internal/store/`
@@ -729,6 +768,9 @@ func TestDeleteJumpHostInUse(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "app/deploy") {
 		t.Fatalf("err = %v, want it to name app/deploy", err)
 	}
+	if err := e.DeleteService("bastion"); err == nil || !strings.Contains(err.Error(), "app/deploy") {
+		t.Fatalf("DeleteService: err = %v, want it to name app/deploy", err)
+	}
 	if err := e.DeleteSSHUser("app", "deploy"); err != nil {
 		t.Fatal(err)
 	}
@@ -736,11 +778,25 @@ func TestDeleteJumpHostInUse(t *testing.T) {
 		t.Fatalf("unused jump host should delete: %v", err)
 	}
 }
+
+// A pinned key is only reused when the route is the same as well.
+func TestPinnedMatchesComparesVia(t *testing.T) {
+	e := newEngine(t)
+	srv := sshtest.New(t, "pw", nil)
+	setupHop(t, e, srv, "bastion", "ops", "pw", "ask", nil)
+	setupHop(t, e, srv, "app", "deploy", "pw", "open", ref("bastion", "ops"))
+	if !e.PinnedMatches("app", srv.Addr, srv.HostKey, ref("bastion", "ops")) {
+		t.Fatal("same server, same route should match")
+	}
+	if e.PinnedMatches("app", srv.Addr, srv.HostKey, nil) {
+		t.Fatal("a different route must re-fetch the key")
+	}
+}
 ```
 
 - [ ] **Step 2: Run them to make sure they fail**
 
-Run: `go test ./internal/engine/ -run "Via|JumpHost"`
+Run: `go test ./internal/engine/ -run "Via|JumpHost|PinnedMatches"`
 Expected: FAIL to compile: `unknown field ViaService`.
 
 - [ ] **Step 3: Implement `via.go`**
@@ -881,6 +937,66 @@ At the top of `DeleteSSHUser`, after the "has no SSH user" check:
 	}
 ```
 
+At the top of `DeleteService` (`engine.go:293`), before anything is deleted. Users inside the same service go with it, so only other services count:
+
+```go
+	if svc, ok := e.store.GetService(name); ok {
+		for env := range svc.Envs {
+			var others []string
+			for _, u := range e.viaUsers(name, env) {
+				if !strings.HasPrefix(u, name+"/") {
+					others = append(others, u)
+				}
+			}
+			if len(others) > 0 {
+				return fmt.Errorf("%s/%s is the jump host for %s — change those first", name, env, strings.Join(others, ", "))
+			}
+		}
+	}
+```
+
+`PinnedMatches` gets the route (`ssh.go:886`):
+
+```go
+// PinnedMatches reports whether service already pins hostKey for addr reached
+// through via (an edit that changes neither the server nor its route needn't
+// reach it again).
+func (e *Engine) PinnedMatches(service, addr, hostKey string, via *store.ViaRef) bool {
+	s, ok := e.store.GetService(service)
+	if !ok || hostKey == "" {
+		return false
+	}
+	for _, en := range s.Envs {
+		if en.SSH != nil && en.SSH.Addr == addr && en.SSH.HostKey == hostKey && sameVia(en.SSH.Via, via) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameVia(a, b *store.ViaRef) bool { return (a == nil && b == nil) || (a != nil && b != nil && *a == *b) }
+```
+
+Add an accessor for the CLI:
+
+```go
+// SSHVia is the jump host of service/env (nil = direct).
+func (e *Engine) SSHVia(service, env string) *store.ViaRef {
+	if en, ok := e.store.GetEnv(service, env); ok && en.SSH != nil {
+		return en.SSH.Via
+	}
+	return nil
+}
+```
+
+In `cmd/teapot/ssh.go` `sshAdd`, move `e, err := openEngine()` above the host-key fetch and add right after it:
+
+```go
+	if v := e.SSHVia(service, env); v != nil {
+		return fmt.Errorf("%s/%s is reached through %s: change it in the Teapot window (the CLI reads host keys directly)", service, env, v)
+	}
+```
+
 - [ ] **Step 5: Run the tests**
 
 Run: `go test ./internal/engine/`
@@ -889,8 +1005,8 @@ Expected: PASS (new tests and the whole existing suite).
 - [ ] **Step 6: Commit**
 
 ```powershell
-git add internal/engine/via.go internal/engine/via_test.go internal/engine/ssh.go
-git commit -m "engine: jump-host chains: loop and 3-hop limits, kept on re-pin, in-use hosts not deletable"
+git add internal/engine/via.go internal/engine/via_test.go internal/engine/ssh.go internal/engine/engine.go cmd/teapot/ssh.go
+git commit -m "engine: jump-host chains: loop and 3-hop limits, kept on re-pin, in-use hosts not deletable, pins tied to the route"
 ```
 
 ---
@@ -940,19 +1056,30 @@ func TestDialerRefusesOtherAddresses(t *testing.T) {
 	}
 	conn.Close()
 
+	// With a jump host, the hop's own address is still not a valid destination.
+	hop := sshtest.New(t, "h-pw", nil)
+	hd := &pinnedDialer{allowed: srv.Addr, hops: []hopDial{hopTo("hop/ops", hop, hop.HostKey, "h-pw")}}
+	if _, err := hd.DialContext(ctx, "tcp", hop.Addr); err == nil || !strings.Contains(err.Error(), "address not allowed") {
+		t.Fatalf("hop address as destination: %v", err)
+	}
+	if n := hop.AuthAttempts(); n != 0 {
+		t.Fatal("a refused address must not open the chain")
+	}
+}
+
+// AC-23c: Env.Hosts (the HTTP allowlist) neither widens nor narrows SSH egress.
+func TestSSHIgnoresEnvHosts(t *testing.T) {
 	e := newEngine(t)
+	srv := sshtest.New(t, "pw", nil)
 	if err := setupHop(t, e, srv, "box", "ops", "pw", "open", nil); err != nil {
 		t.Fatal(err)
 	}
 	en, _ := e.store.GetEnv("box", "ops")
-	en.Hosts = []string{"evil.example"} // HTTP allowlist: must not widen or narrow the Dialer
+	en.Hosts = []string{"evil.example"} // doesn't name the server: must not block it
 	e.store.UpsertEnv("box", en)
-	bd, err := e.dialerFor(en.SSH.Addr, "22", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bd.DialContext(ctx, "tcp", "evil.example:22"); err == nil || !strings.Contains(err.Error(), "address not allowed") {
-		t.Fatalf("Env.Hosts leaked into the Dialer: %v", err)
+	res, err := e.SSHExec(context.Background(), SSHRequest{Service: "box", Env: "ops", Command: "uptime"})
+	if err != nil || res.Stdout != "ran: uptime\n" {
+		t.Fatalf("Env.Hosts changed SSH egress: %+v %v", res, err)
 	}
 }
 
@@ -1007,6 +1134,22 @@ func TestDialerHopKeyChanged(t *testing.T) {
 		t.Fatalf("a later hop or the target got %d credential attempts, want 0", n)
 	}
 }
+
+// AC-23: the console's host-key check doesn't log in to a locked or disabled hop.
+func TestFetchHostKeyRefusesLockedHop(t *testing.T) {
+	e := newEngine(t)
+	hop, tgt := sshtest.New(t, "h-pw", nil), sshtest.New(t, "t-pw", nil)
+	if err := setupHop(t, e, hop, "bastion", "ops", "h-pw", "locked", nil); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.FetchHostKey(context.Background(), tgt.Addr, ref("bastion", "ops"))
+	if err == nil || !strings.Contains(err.Error(), "locked") {
+		t.Fatalf("err = %v, want locked", err)
+	}
+	if n := hop.AuthAttempts(); n != 0 {
+		t.Fatalf("locked hop got %d logins", n)
+	}
+}
 ```
 
 - [ ] **Step 2: Run them to make sure they fail**
@@ -1021,6 +1164,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"strings"
@@ -1163,6 +1307,9 @@ func (e *Engine) FetchHostKey(ctx context.Context, addr string, via *store.ViaRe
 	if err != nil {
 		return nil, err
 	}
+	if msg := hopsUnavailable(chain); msg != "" { // a locked hop's login is not used, not even here
+		return nil, errors.New(msg)
+	}
 	d, err := e.dialerFor(addr, "22", chain)
 	if err != nil {
 		return nil, err
@@ -1201,9 +1348,10 @@ git commit -m "engine: pinned Dialer with jump-host chains; sshAuth; FetchHostKe
 - Modify: `internal/engine/ssh.go` (`SSHExec`)
 - Create: `internal/engine/ssh_tunnel_test.go`
 
-- [ ] **Step 1: Record the SSH suite before the change** (AC-18)
+- [ ] **Step 1: Confirm the Task 0 baseline exists**
 
-Run: `go test ./internal/engine/ -run SSH -v 2>&1 | Select-String -Pattern "^(--- |ok|FAIL)" | Out-File $env:TEMP\ssh-before.txt`
+Run: `Test-Path $env:TEMP\teapot-baseline.txt`
+Expected: `True`. If not, check out the commit before Task 2 (`git stash; git checkout <first plan-2 commit>~1`), run Task 0, and come back.
 
 - [ ] **Step 2: Write the failing tests** (`ssh_tunnel_test.go`)
 
@@ -1212,12 +1360,45 @@ package engine
 
 import (
 	"context"
+	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/elitesoft/teapot/internal/policy"
 	"github.com/elitesoft/teapot/internal/sshexec/sshtest"
 )
+
+// closedAddr is a 127.0.0.1 port nothing listens on.
+func closedAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+	return addr
+}
+
+// waitClosed fails if any server still has an open client connection.
+func waitClosed(t *testing.T, srvs ...*sshtest.Server) {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		n := 0
+		for _, s := range srvs {
+			n += s.Open()
+		}
+		if n == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("%d connections left open", n)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
 
 // tunnelEngine: bastion/ops (A, ask) → inner/ops (B, guarded) → app/deploy (T, open).
 func tunnelEngine(t *testing.T) (e *Engine, a, b, tgt *sshtest.Server) {
@@ -1342,12 +1523,78 @@ func TestSSHThroughTooLongChainAtCallTime(t *testing.T) {
 }
 ```
 
+```go
+// Failure cases "Dependency down" and "Partial failure": a hop that can't be
+// reached or refuses the login, or a target a hop can't reach, is reported as
+// connection failed (decision allow, logged, nothing retried), and every
+// connection opened on the way is closed again.
+func TestSSHThroughHopFailures(t *testing.T) {
+	cases := []struct {
+		name    string
+		breakIt func(t *testing.T, e *Engine, a, b, tgt *sshtest.Server)
+		want    string
+	}{
+		{"hop unreachable", func(t *testing.T, e *Engine, a, _, _ *sshtest.Server) {
+			en, _ := e.store.GetEnv("bastion", "ops")
+			en.SSH.Addr = closedAddr(t)
+			e.store.UpsertEnv("bastion", en)
+		}, "jump host bastion/ops"},
+		{"wrong hop password", func(t *testing.T, e *Engine, _, _, _ *sshtest.Server) {
+			e.SetSecret("inner", "ops", SSHPasswordName, "wrong")
+		}, "jump host inner/ops"},
+		{"target down", func(t *testing.T, e *Engine, _, _, _ *sshtest.Server) {
+			en, _ := e.store.GetEnv("app", "deploy")
+			en.SSH.Addr = closedAddr(t)
+			e.store.UpsertEnv("app", en)
+		}, "could not reach"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e, a, b, tgt := tunnelEngine(t)
+			c.breakIt(t, e, a, b, tgt)
+			res := runApp(t, e)
+			if res.Decision != "allow" || !strings.HasPrefix(res.Message, "connection failed: ") || !strings.Contains(res.Message, c.want) {
+				t.Fatalf("got %+v", res)
+			}
+			if res.ActivityID == 0 || res.ExitCode != nil {
+				t.Fatalf("want a logged call that didn't run: %+v", res)
+			}
+			waitClosed(t, a, b, tgt)
+		})
+	}
+}
+
+// AC-23: a hop locked while the call waits for approval is not used.
+func TestSSHHopLockedDuringApprovalWait(t *testing.T) {
+	e, a, _, _ := tunnelEngine(t)
+	e.SetAccess("app", "deploy", policy.Ask) // the target asks, so the call waits
+	e.wait = 5 * time.Second
+	go func() {
+		for i := 0; i < 200; i++ {
+			if p := e.Pendings(); len(p) > 0 {
+				e.SetAccess("bastion", "ops", policy.Locked) // locked mid-wait…
+				e.Approve(p[0].ID, "once", 0)               // …then the human approves
+				return
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}()
+	res := runApp(t, e)
+	if res.Decision != "deny" || !strings.Contains(res.Message, "jump host bastion/ops is locked") {
+		t.Fatalf("got %+v", res)
+	}
+	if n := a.AuthAttempts(); n != 0 {
+		t.Fatalf("locked hop got %d logins", n)
+	}
+}
+```
+
 Note: `TestSSHThroughTooLongChainAtCallTime` re-saves `bastion/ops` on the server `srv`, not `a`. That is fine: the call is refused before anything is dialed.
 
 - [ ] **Step 3: Run them to make sure they fail**
 
-Run: `go test ./internal/engine/ -run SSHThrough`
-Expected: FAIL. The test servers all listen on 127.0.0.1, so without this task the call still reaches the target **directly**: `TestSSHThroughTwoHops` fails on the empty `Forwarded()` lists, the changed-key and too-long-chain tests get a normal `allow` with output, and the locked/disabled/missing-secret tests get `allow`.
+Run: `go test ./internal/engine/ -run "SSHThrough|SSHHopLocked"`
+Expected: FAIL. The test servers all listen on 127.0.0.1, so without this task the call still reaches the target **directly**: `TestSSHThroughTwoHops` fails on the empty `Forwarded()` lists, the changed-key and too-long-chain tests get a normal `allow` with output, the locked/disabled/missing-secret and locked-during-wait tests get `allow`, and the hop-failure cases run the command instead of reporting `connection failed`.
 
 - [ ] **Step 4: Implement in `SSHExec`**
 
@@ -1379,9 +1626,16 @@ After the target's `gateSecrets` call:
 	}
 ```
 
-After the `sshAuth` block (Task 5):
+After the `sshAuth` block (Task 5), check the chain again: the approval and secret waits above can last `Config.Wait`, and a hop may have been locked, disabled or re-pinned meanwhile. Build the hops from this fresh chain:
 
 ```go
+	if chain, err = e.walkVia(store.ViaRef{Service: r.Service, Env: r.Env}, env.SSH.Via); err != nil {
+		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
+			Message: err.Error() + " — ask the user to fix this server's \"Through\" setting in the Teapot window"}), nil
+	}
+	if msg := hopsUnavailable(chain); msg != "" {
+		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: msg}), nil
+	}
 	dialer, err := e.dialerFor(env.SSH.Addr, "22", chain)
 	if err != nil {
 		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
@@ -1415,10 +1669,10 @@ Handle jump-host failures first in the `err != nil` branch after `Exec`:
 Run: `go test ./internal/engine/`
 Expected: PASS.
 
-- [ ] **Step 6: Compare the SSH suite with Step 1** (AC-18)
+- [ ] **Step 6: Compare with the Task 0 baseline** (AC-18)
 
-Run: `go test ./internal/engine/ -run SSH -v 2>&1 | Select-String -Pattern "^(--- |ok|FAIL)" | Out-File $env:TEMP\ssh-after.txt; Compare-Object (Get-Content $env:TEMP\ssh-before.txt | Where-Object { $_ -notmatch '^ok' } | ForEach-Object { $_ -replace '\s*\(.*\)$','' }) (Get-Content $env:TEMP\ssh-after.txt | Where-Object { $_ -notmatch '^ok' } | ForEach-Object { $_ -replace '\s*\(.*\)$','' })`
-Expected: only the new `SSHThrough…` tests appear (`=>`); nothing that was in "before" is missing or changed.
+Run: `go test ./internal/engine/ ./internal/sshexec/... -v -count=1 2>&1 | Select-String -Pattern "^\s*--- (PASS|FAIL|SKIP)" | ForEach-Object { $_.Line.Trim() -replace '\s*\(.*\)$','' } | Out-File $env:TEMP\teapot-after.txt; Compare-Object (Get-Content $env:TEMP\teapot-baseline.txt) (Get-Content $env:TEMP\teapot-after.txt)`
+Expected: only lines marked `=>` (tests added by this plan, all `PASS`); no `<=` line, so nothing in the baseline went missing or changed result. Failure messages are checked by the tests themselves.
 
 - [ ] **Step 7: Commit**
 
@@ -1516,7 +1770,7 @@ In `handleSSHSetup`: add `ViaService, ViaEnv string` to the body struct; build
 	}
 ```
 
-replace `sshexec.FetchHostKey(ctx, addr)` with `s.eng.FetchHostKey(ctx, addr, via)`, and pass `ViaService: b.ViaService, ViaEnv: b.ViaEnv` in `engine.SSHSetup`.
+change the re-check condition to `!s.eng.PinnedMatches(b.Service, addr, strings.TrimSpace(b.HostKey), via)` (a changed route re-fetches the key over the new route), replace `sshexec.FetchHostKey(ctx, addr)` with `s.eng.FetchHostKey(ctx, addr, via)`, and pass `ViaService: b.ViaService, ViaEnv: b.ViaEnv` in `engine.SSHSetup`.
 
 In `api.go`, add to `envDTO`: `Via string `json:"via,omitempty"` // jump host "service/env"`, and after `ed.SSH = …`:
 
@@ -1551,6 +1805,15 @@ In `sshFetchKey`, send the jump host: `api('POST','/api/ssh/hostkey',{addr:sshAd
 In `sshSave`, after `const body={…}`: `const via=viaOf(id); body.viaService=via?via.service:''; body.viaEnv=via?via.env:'';`
 
 In the edit opener (line 549), pass the current jump host: add `via:e.via` to the `openSSH({mode:'edit', …})` object.
+
+A new user on a known server starts with the route its other users have, not "direct". In `sshForm`, before building the select:
+
+```js
+  const sib=(svc(n.service)||{envs:[]}).envs.find(e=>e.via); // add-user: same server, same route
+  const curVia = n.via || (mode==='add-user' && sib ? sib.via : '');
+```
+
+and use `viaOptions(curVia, …)` instead of `viaOptions(n.via||'', …)`. The pre-trusted pin (`pinned`, line 340) is only valid for that same route; changing **Through** calls `sshKeyReset`, which clears it, so the key is fetched again over the new route.
 
 - [ ] **Step 5: Run the tests**
 
@@ -1683,8 +1946,8 @@ Expected: PASS. Needs a C compiler on Windows (`gcc` on PATH); if there is none,
 
 - [ ] **Step 4: AC table check**
 
-Run: `Select-String -Path internal\**\*_test.go -Pattern "AC-(19|20|21|22|23)" | Measure-Object`
-Expected: every AC in the table at the top appears at least once.
+Run: `$found = Get-ChildItem internal -Recurse -Filter *_test.go | Select-String -Pattern 'AC-\d+[a-c]?' -AllMatches | ForEach-Object { $_.Matches.Value } | Sort-Object -Unique; 'AC-19','AC-20','AC-21','AC-22','AC-23','AC-23a','AC-23b','AC-23c' | Where-Object { $_ -notin $found }`
+Expected: no output (each AC in the table is tagged in at least one test, `sshtest` included).
 
 - [ ] **Step 5: Hand-off**
 
