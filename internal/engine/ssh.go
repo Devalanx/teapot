@@ -242,21 +242,11 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 	if s := e.gateSecrets(ctx, g, func() []string { return e.sshMissing(r.Service, r.Env, refs) }); s != nil {
 		return stop(s), nil
 	}
-	auth := sshexec.Auth{}
-	if env.SSH.KeyFile != "" { // a key the user picked from ~/.ssh, read per call
-		b, err := e.readKeyFile(env.SSH.KeyFile)
-		if err != nil {
-			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
-				Message: err.Error() + " — ask the user to pick another key in the Teapot window"}), nil
-		}
-		auth.Key = b
-	} else if k, ok := e.secret(r.Service, r.Env, SSHKeyName); ok {
-		auth.Key = []byte(k)
+	auth, err := e.sshAuth(r.Service, r.Env, env)
+	if err != nil {
+		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
+			Message: err.Error() + " — ask the user to pick another key in the Teapot window"}), nil
 	}
-	if auth.Key != nil {
-		auth.KeyPassphrase, _ = e.secret(r.Service, r.Env, SSHKeyPassName)
-	}
-	auth.Password, _ = e.secret(r.Service, r.Env, SSHPasswordName)
 	resolve := func(t string) string {
 		return secretRef.ReplaceAllStringFunc(t, func(m string) string {
 			v, _ := e.secret(r.Service, r.Env, secretRef.FindStringSubmatch(m)[1])
