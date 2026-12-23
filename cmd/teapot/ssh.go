@@ -45,6 +45,13 @@ func sshAdd(service, env string, rest []string) error {
 	if !ok || user == "" || addr == "" {
 		return fmt.Errorf("want user@host[:port], got %q", rest[0])
 	}
+	e, err := openEngine()
+	if err != nil {
+		return err
+	}
+	if v := e.SSHVia(service, env); v != nil {
+		return fmt.Errorf("%s/%s is reached through %s: change it in the Teapot window (the CLI reads host keys directly)", service, env, v)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	key, err := sshexec.FetchHostKey(ctx, addr)
@@ -56,10 +63,6 @@ func sshAdd(service, env string, rest []string) error {
 	line, _ := bufio.NewReader(os.Stdin).ReadString('\n')
 	if a := strings.ToLower(strings.TrimSpace(line)); a != "y" && a != "yes" {
 		return fmt.Errorf("not trusted — nothing saved")
-	}
-	e, err := openEngine()
-	if err != nil {
-		return err
 	}
 	if err := e.SetSSH(service, env, addr, user, sshexec.AuthorizedKey(key)); err != nil {
 		return err

@@ -108,8 +108,19 @@ type SSHResult struct {
 }
 
 // SetSSH makes service/env an SSH target with a human-confirmed pinned host key,
-// keeping the env's other settings.
+// keeping the env's other settings (including its jump host).
 func (e *Engine) SetSSH(service, env, addr, user, hostKey string) error {
+	var via *store.ViaRef
+	if cur, ok := e.store.GetEnv(service, env); ok && cur.SSH != nil {
+		via = cur.SSH.Via
+	}
+	return e.setSSH(service, env, addr, user, hostKey, via)
+}
+
+// setSSH is SetSSH with the jump host chosen (nil = direct). Via is part of the
+// same store write as the host key: a waiting call resumes on that write, so it
+// must never see the target without its jump host.
+func (e *Engine) setSSH(service, env, addr, user, hostKey string, via *store.ViaRef) error {
 	if addr == "" || user == "" || hostKey == "" {
 		return errors.New("ssh target needs addr, user and host key")
 	}
@@ -128,7 +139,7 @@ func (e *Engine) SetSSH(service, env, addr, user, hostKey string) error {
 	if cur.SSH != nil {
 		ro, kf = cur.SSH.ReadOnly, cur.SSH.KeyFile
 	}
-	cur.SSH = &store.SSHEndpoint{Addr: addr, User: user, HostKey: hostKey, ReadOnly: ro, KeyFile: kf}
+	cur.SSH = &store.SSHEndpoint{Addr: addr, User: user, HostKey: hostKey, ReadOnly: ro, KeyFile: kf, Via: via}
 	return e.store.UpsertEnv(service, cur)
 }
 
@@ -631,6 +642,7 @@ type SSHSetup struct {
 	KeyFile                           string // a private key in ~/.ssh, used in place (see LocalKeys)
 	Environment                       string // global environment this server belongs to (optional)
 	SudoPassword                      string // optional
+	ViaService, ViaEnv                string // jump host (a set-up SSH env); both empty = direct
 }
 
 // SetupSSH saves a whole SSH target in one step: pinned host key, user, access
@@ -676,6 +688,13 @@ func (e *Engine) SetupSSH(s SSHSetup) error {
 			return fmt.Errorf("private key: %w", err)
 		}
 	}
+	var via *store.ViaRef
+	if s.ViaService != "" || s.ViaEnv != "" {
+		via = &store.ViaRef{Service: s.ViaService, Env: s.ViaEnv}
+		if err := e.checkVia(s.Service, s.Env, via); err != nil {
+			return err
+		}
+	}
 	// An SSH server is its users (roles): don't seed it with the API environments.
 	if _, ok := e.store.GetService(s.Service); !ok {
 		if _, err := e.store.UpsertService(s.Service); err != nil {
@@ -715,7 +734,7 @@ func (e *Engine) SetupSSH(s SSHSetup) error {
 	if s.KeyFile != "" && s.KeyPassphrase == "" {
 		_ = e.vault.Delete(s.Service, s.Env, SSHKeyPassName) // don't pair a new key with an old passphrase
 	}
-	if err := e.SetSSH(s.Service, s.Env, s.Addr, s.User, s.HostKey); err != nil {
+	if err := e.setSSH(s.Service, s.Env, s.Addr, s.User, s.HostKey, via); err != nil {
 		return err
 	}
 	// The key choice rides on the target: a picked file wins; pasting a key or
@@ -739,6 +758,9 @@ func (e *Engine) DeleteSSHUser(service, env string) error {
 	en, ok := e.store.GetEnv(service, env)
 	if !ok || en.SSH == nil {
 		return fmt.Errorf("%s has no SSH user %q", service, env)
+	}
+	if users := e.viaUsers(service, env); len(users) > 0 {
+		return fmt.Errorf("%s/%s is the jump host for %s — change those first", service, env, strings.Join(users, ", "))
 	}
 	for _, n := range e.vault.Names(service, env) {
 		_ = e.vault.Delete(service, env, n)
@@ -881,15 +903,16 @@ func mapValues(m map[string]string) []string {
 	return out
 }
 
-// PinnedMatches reports whether service already pins hostKey for addr (an edit
-// that doesn't change the server needn't reach it again).
-func (e *Engine) PinnedMatches(service, addr, hostKey string) bool {
+// PinnedMatches reports whether service already pins hostKey for addr reached
+// through via (an edit that changes neither the server nor its route needn't
+// reach it again).
+func (e *Engine) PinnedMatches(service, addr, hostKey string, via *store.ViaRef) bool {
 	s, ok := e.store.GetService(service)
 	if !ok || hostKey == "" {
 		return false
 	}
 	for _, en := range s.Envs {
-		if en.SSH != nil && en.SSH.Addr == addr && en.SSH.HostKey == hostKey {
+		if en.SSH != nil && en.SSH.Addr == addr && en.SSH.HostKey == hostKey && sameVia(en.SSH.Via, via) {
 			return true
 		}
 	}
