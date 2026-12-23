@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -118,5 +119,38 @@ func TestFileTwoProcessesDontClobber(t *testing.T) {
 	ib, _ := b.AppendActivity(Activity{Code: "y"})
 	if ia == ib {
 		t.Fatalf("activity ids collide across processes: %d", ia)
+	}
+}
+
+// Old store.json (no "via") still loads; a via round-trips (spec AC-49, Via part);
+// a returned env never shares Via with the store.
+func TestEnvViaJSON(t *testing.T) {
+	var old Env
+	if err := json.Unmarshal([]byte(`{"name":"ops","hosts":[],"ssh":{"addr":"b:22","user":"ops","host_key":"k"}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.SSH == nil || old.SSH.Via != nil {
+		t.Fatalf("old env: %+v", old.SSH)
+	}
+	in := Env{Name: "deploy", SSH: &SSHEndpoint{Addr: "t:22", User: "deploy", HostKey: "k", Via: &ViaRef{Service: "bastion", Env: "ops"}}}
+	b, _ := json.Marshal(in)
+	var out Env
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.SSH.Via == nil || *out.SSH.Via != (ViaRef{Service: "bastion", Env: "ops"}) {
+		t.Fatalf("via lost: %s", b)
+	}
+	if out.SSH.Via.String() != "bastion/ops" {
+		t.Fatal(out.SSH.Via.String())
+	}
+
+	m := NewMemory()
+	m.UpsertService("app")
+	m.UpsertEnv("app", in)
+	got, _ := m.GetEnv("app", "deploy")
+	got.SSH.Via.Service = "changed"
+	if again, _ := m.GetEnv("app", "deploy"); again.SSH.Via.Service != "bastion" {
+		t.Fatal("a returned env shares Via with the store")
 	}
 }
