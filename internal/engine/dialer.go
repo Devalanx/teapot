@@ -92,7 +92,9 @@ type hopError struct {
 	err       error
 }
 
-func (h *hopError) Error() string { return "jump host " + h.hop + " (" + h.addr + "): " + h.err.Error() }
+func (h *hopError) Error() string {
+	return "jump host " + h.hop + " (" + h.addr + "): " + h.err.Error()
+}
 func (h *hopError) Unwrap() error { return h.err }
 
 func sameAddr(a, b string) bool {
