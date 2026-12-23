@@ -291,6 +291,19 @@ func (e *Engine) DeleteSecret(service, name string) error {
 // DeleteService removes a service entirely: its config, default auth, and every
 // secret value in every environment. The activity log is kept as history.
 func (e *Engine) DeleteService(name string) error {
+	if svc, ok := e.store.GetService(name); ok { // a jump host in use stays: users in this service go with it
+		for env := range svc.Envs {
+			var others []string
+			for _, u := range e.viaUsers(name, env) {
+				if !strings.HasPrefix(u, name+"/") {
+					others = append(others, u)
+				}
+			}
+			if len(others) > 0 {
+				return fmt.Errorf("%s/%s is the jump host for %s — change those first", name, env, strings.Join(others, ", "))
+			}
+		}
+	}
 	if svc, ok := e.store.GetService(name); ok {
 		for env := range svc.Envs {
 			for _, n := range e.vault.Names(name, env) {

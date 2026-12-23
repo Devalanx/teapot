@@ -830,7 +830,7 @@ func TestGlobalEnvsAndSSHUserManagement(t *testing.T) {
 	if v, _ := e.vault.Get("web", "deploy", SSHPasswordName); v != "pw" {
 		t.Fatal("edit must keep the saved password")
 	}
-	if !e.PinnedMatches("web", srv.Addr, srv.HostKey) || e.PinnedMatches("web", srv.Addr, "other") {
+	if !e.PinnedMatches("web", srv.Addr, srv.HostKey, nil) || e.PinnedMatches("web", srv.Addr, "other", nil) {
 		t.Fatal("pinned match")
 	}
 	if err := e.DeleteSSHUser("web", "deploy"); err != nil {

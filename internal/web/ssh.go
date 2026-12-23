@@ -135,7 +135,7 @@ func (s *Server) handleSSHSetup(w http.ResponseWriter, r *http.Request) {
 	}
 	// Re-check the key against the server — unless this is an edit of a user whose
 	// server and pinned key are unchanged (so a password can be changed offline).
-	if !s.eng.PinnedMatches(b.Service, addr, strings.TrimSpace(b.HostKey)) {
+	if !s.eng.PinnedMatches(b.Service, addr, strings.TrimSpace(b.HostKey), nil) {
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
 		k, err := sshexec.FetchHostKey(ctx, addr)
