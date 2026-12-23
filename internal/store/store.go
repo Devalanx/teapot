@@ -160,6 +160,7 @@ func (m *Memory) UpsertEnv(service string, env Env) error {
 	if env.Hosts == nil {
 		env.Hosts = []string{}
 	}
+	env.SSH = copySSH(env.SSH) // the caller keeps its own copy
 	s.Envs[env.Name] = env
 	return nil
 }
@@ -350,12 +351,22 @@ func (m *Memory) GetEnv(service, env string) (Env, bool) {
 		return Env{}, false
 	}
 	e, ok := s.Envs[env]
-	if ok && e.SSH != nil { // don't hand out a pointer into the store
-		ssh := *e.SSH
-		ssh.ReadOnly = append([]string(nil), ssh.ReadOnly...)
-		e.SSH = &ssh
-	}
+	e.SSH = copySSH(e.SSH) // don't hand out a pointer into the store
 	return e, ok
+}
+
+// copySSH deep-copies an endpoint, so the store and its callers never share one.
+func copySSH(p *SSHEndpoint) *SSHEndpoint {
+	if p == nil {
+		return nil
+	}
+	ssh := *p
+	ssh.ReadOnly = append([]string(nil), ssh.ReadOnly...)
+	if ssh.Via != nil {
+		via := *ssh.Via
+		ssh.Via = &via
+	}
+	return &ssh
 }
 
 func (m *Memory) AppendActivity(a Activity) (int64, error) {
@@ -428,11 +439,7 @@ func cloneService(s *Service) *Service {
 	for k, v := range s.Envs {
 		hosts := append([]string(nil), v.Hosts...)
 		v.Hosts = hosts
-		if v.SSH != nil {
-			ssh := *v.SSH
-			ssh.ReadOnly = append([]string(nil), ssh.ReadOnly...)
-			v.SSH = &ssh
-		}
+		v.SSH = copySSH(v.SSH)
 		cp.Envs[k] = v
 	}
 	return cp

@@ -33,13 +33,23 @@ type Env struct {
 // server key (authorized_keys form). ReadOnly lists command prefixes the agent may
 // run without approval in a guarded env; nil = policy.DefaultReadOnly. Credentials
 // live in the vault as SSH_KEY (+ optional SSH_KEY_PASSPHRASE) or SSH_PASSWORD.
+// Via, when set, is the SSH server (service/env) to connect through.
 type SSHEndpoint struct {
 	Addr     string   `json:"addr"`
 	User     string   `json:"user"`
 	HostKey  string   `json:"host_key,omitempty"`
 	KeyFile  string   `json:"key_file,omitempty"` // private key used in place (e.g. ~/.ssh/id_ed25519); wins over a stored SSH_KEY
 	ReadOnly []string `json:"read_only,omitempty"`
+	Via      *ViaRef  `json:"via,omitempty"`
 }
+
+// ViaRef names a set-up SSH env used as a jump host.
+type ViaRef struct {
+	Service string `json:"service"`
+	Env     string `json:"env"`
+}
+
+func (v ViaRef) String() string { return v.Service + "/" + v.Env }
 
 // Service is an API the agent calls, with one or more environments. Auth is the
 // service's default credential SHAPE (mode + slot + secret NAME), configured once by
