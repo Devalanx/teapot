@@ -179,9 +179,13 @@ Tool: `winrm_exec {service|host, env, user, script, stdin, timeout}`.
   only, which is safe because `stdin` cannot run.
 - **Classification:** Read only when every pipeline segment starts with a read verb
   (`Get-`, `Test-`, `Measure-`, `Select-Object`, `Where-Object`, `Sort-Object`,
-  `Format-*`, `Out-String`) and there is no `;`, `&`, redirection, `$(`, backtick,
-  `{` (any script block), and no newline outside a quoted string. Everything else =
-  Write; `Remove-*` = Delete.
+  `Format-Table`, `Format-List`, `Format-Wide`, `Format-Custom` (not `Format-*`:
+  `Format-Volume` formats a disk), `Out-String`) and there is no `;`, `&`,
+  redirection, `$(`, backtick, `{` (any script block), and no newline anywhere.
+  Everything else = Write. Delete = `Remove-*`, `Uninstall-*`, `Clear-Disk`,
+  `Format-Volume`, `Initialize-Disk`, `Clear-RecycleBin`, the aliases `rm`/`del`/`rd`/`ri`/
+  `erase`/`rmdir`, or `.Delete(` — found anywhere in the script, quoted text included
+  (so `iex 'Remove-Item x'` is a Delete).
 - **Timeouts:** 60 s default, 5 min maximum (same as SSH). A timed-out Write says
   `outcome unknown, check before retrying`.
 - **Credential-touching** (always ask): SAM / SECURITY / NTDS.dit, `.ssh`,
@@ -436,6 +440,10 @@ lasts 30 min, a pending approval lives `Config.Wait` + 2 s (2 min when Wait = 0)
   | `Get-Process \| Where-Object { Stop-Computer -Force }` | Write |
   | `Get-Service` ⏎ `Stop-Service Spooler` (newline outside a string) | Write |
   | aliases other than `rm`/`del`/`rd`/`ri`/`erase` (e.g. `ls`, `gps`) | Write |
+  | `Format-Volume D`, `Uninstall-WindowsFeature X`, `iex 'rm C:\x'`, `[IO.File]::Delete('C:\x')` | Delete |
+  | an unterminated quote | Delete |
+  | `(`, `)`, `}`, `#`, `<`, a `Get-` cmdlet with `-Install`/`-Repair` (or a 3+ letter prefix) | Write |
+  | `Get-Item 'a` ⏎ `b'` (newline inside quotes) | Write |
   | anything else | Write |
 
 - **AC-44** Given a WinRM endpoint, when the server's TLS certificate fingerprint
@@ -533,6 +541,11 @@ Per *Responsibility boundary*, these behave the same with or without Teapot:
   the classifier can't see (e.g. a Postgres `SELECT` calling a function that
   sends network traffic, `pg_terminate_backend`). Use read-only DB roles for
   guarded environments.
+- PowerShell: a third-party cmdlet with a read verb that changes state (beyond the
+  `-Install`/`-Repair` parameters Teapot checks), or work hidden in `-EncodedCommand`
+  inside an already-Write script. The defence is a Windows account with only the
+  rights the agent needs (not an administrator, or a JEA endpoint), as the setup
+  form recommends.
 
 ## Out of scope
 
@@ -546,6 +559,9 @@ Per *Responsibility boundary*, these behave the same with or without Teapot:
 - Auditing the human's setup changes; tamper-evident log.
 - Per-env "allowed databases/schemas" for SQL: each env pins one database and
   `sql_query` has no database argument; `USE`/`\c` classify as Write.
+- WinRM message encryption (NTLM sealing over HTTP), CredSSP, certificate auth, JEA
+  ConfigurationName: plain HTTP is only through an SSH tunnel and needs
+  AllowUnencrypted on the server.
 
 ## Release notes for the plans
 
