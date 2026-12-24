@@ -113,6 +113,9 @@ func NewServer(eng *engine.Engine) *msdk.Server {
 		if res.Status != 0 {
 			summary = fmt.Sprintf("%s (%d)", res.Decision, res.Status)
 		}
+		if res.Decision == "allow" && res.Message != "" { // e.g. the names Teapot files this API under
+			summary += " — " + res.Message
+		}
 		return done(*res, summary), nil
 	})
 

@@ -114,9 +114,24 @@
     .wrap{ flex-direction:column; } .rail{ width:auto; padding:12px 14px 0; display:flex; gap:8px; overflow-x:auto; }
     .rail .lbl, .grp-h{ display:none; } .grp-b{ display:contents !important; } .svc .sub{ display:none; } .svc{ margin-bottom:0; white-space:nowrap; } main{ padding:14px 14px 48px; }
   }
+  /* Popup (desktop app): a narrow window at the screen corner — just the request,
+     only the fields it needs. Rarely-needed settings (.adv) live in the full window. */
+  body.popup header, body.popup .rail, body.popup #svchead, body.popup .tabs, body.popup [id^="p-"]{ display:none !important; }
+  body.popup .wrap{ display:block; } body.popup main{ padding:0 12px 12px; }
+  body.popup .adv, body.popup .adv + *{ display:none !important; }
+  body.popup .item b[style*="grid-column"]{ display:none; }
+  body.popup{ overflow-x:hidden; }
+  body.popup .item div[style*="grid-template-columns"]{ grid-template-columns:minmax(0,1fr) !important; gap:3px 0 !important; max-width:none !important; }
+  body.popup .item input:not([type=checkbox]):not([type=radio]), body.popup .item select, body.popup .item textarea{ max-width:100%; box-sizing:border-box; }
+  body.popup .item div[style*="grid-template-columns"] > .mut{ margin-top:5px; font-size:12px; }
+  body.popup .card{ border:0; box-shadow:none; padding:0; margin:0; background:transparent; }
+  body.popup .item{ border-top:0; }
+  .popbar{ display:none; } body.popup .popbar{ display:flex; align-items:center; gap:8px; padding:10px 12px; -webkit-app-region:drag; }
+  body.popup .popbar button{ -webkit-app-region:no-drag; }
 </style>
 </head>
 <body>
+<div class="popbar"><img class="logo" src="/icon.png" alt="" style="width:18px;height:18px"><b style="flex:1">Teapot</b><button class="lt" onclick="openFull()" title="Open the full Teapot window">Open Teapot</button><button class="iconbtn" onclick="popupDone()" title="Hide — the request keeps waiting" aria-label="Hide">✕</button></div>
 <header>
   <img class="logo" src="/icon.png" alt=""><b>Teapot</b>
   <span class="chip" id="vchip">vault unlocked</span>
@@ -196,6 +211,18 @@ const NOREVEAL = ['SSH_KEY','SSH_KEY_PASSPHRASE','DB_CLIENT_KEY']; // private ke
 // columns = the current service's envs (an SSH server may have just "default")
 function setEnvs(){ const s=svc(CUR); const list=(s&&s.kind==='ssh') ? s.envs.filter(e=>e.ssh) : (s&&s.kind==='sql') ? s.envs.filter(e=>e.db) : (s&&s.kind==='winrm') ? s.envs.filter(e=>e.winrm) : (s?s.envs:[]); ENVS = list.length ? list.map(e=>e.name) : ['local','dev','stg','prod']; } // SSH servers: one column per login user
 let FOCUS = null, focusDone = false;
+// Popup: the desktop app shows a request in a small window at the screen corner.
+const POPUP = HASH.includes('popup=1') && !!window.teapot;
+if(POPUP) document.body.classList.add('popup');
+function popupDone(){ if(window.teapot && window.teapot.popupDone) window.teapot.popupDone(); }
+async function openFull(){ try{ const r=await api('POST','/api/launch',{}); window.teapot.openFull(r.url); }catch(e){ toast(e.message); } }
+// popupSync: fit the window to what is shown, and go away once nothing waits.
+let popupHad=false;
+function popupSync(){ if(!POPUP) return;
+  const waiting=STATE.needs.length+STATE.pendings.length>0 || !!(STATE.lock&&STATE.lock.locked);
+  if(waiting) popupHad=true; else { popupDone(); return; }
+  requestAnimationFrame(()=>window.teapot.popupSize(Math.ceil(document.documentElement.scrollHeight))); }
+if(POPUP) new ResizeObserver(()=>{ if(popupHad) window.teapot.popupSize(Math.ceil(document.documentElement.scrollHeight)); }).observe(document.body);
 HASH.slice(1).forEach(p=>{ if(p.startsWith('focus=')){ const v=p.slice(6).split('|').map(decodeURIComponent); FOCUS={kind:v[0],service:v[1],env:v[2],detail:v[3]}; }});
 let STATE = {services:[],needs:[],pendings:[]}, CUR = null, ACTS = [], TABNAME = (FOCUS&&FOCUS.kind==='approval')?'approvals':'secrets';
 function niId(s,e,n){ return ('ni-'+[s,e,n].join('-')).replace(/[^\w-]/g,'_'); }
@@ -221,7 +248,7 @@ async function load(){
   document.getElementById('status').textContent = STATE.services.length+' services';
   if(!CUR && STATE.services.length) CUR = (FOCUS && svc(FOCUS.service)) ? FOCUS.service : STATE.services[0].name;
   const ap = STATE.pendings.length; document.getElementById('apcount').innerHTML = ap?`<span class="pill pa">${ap}</span>`:'';
-  setEnvs(); renderRail(); renderLock(); renderBanner(); renderHead(); renderTab(); tickTTL(); renderStops(); notifyNew();
+  setEnvs(); renderRail(); renderLock(); renderBanner(); renderHead(); renderTab(); tickTTL(); renderStops(); notifyNew(); popupSync();
 }
 // Idle lock: the vault forgot its key — show the unlock form. Otherwise warn while
 // the passphrase still sits in a plain file. Rebuilt only on change (keeps typing).
@@ -438,14 +465,14 @@ function sshForm(n){
   <div style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:7px 10px;align-items:center;max-width:640px">
     <span class="mut">Name</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-svc" value="${esc(n.service||'')}" placeholder="e.g. web-prod or vpn" style="flex:1;min-width:0" ${srvLocked?'readonly':''} oninput="sshFieldOk(this)"><span class="mut">env</span>${envSel}</span>
     <span class="mut">Server</span><span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(t.host||(pinned?splitHost(pinned.addr).host:''))}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sshKeyReset('${js(id)}');sshFieldOk(this)"><span class="mut">port</span><input id="${id}-port" value="${esc(t.port||(pinned?splitHost(pinned.addr).port:'')||'22')}" style="width:62px" inputmode="numeric" oninput="sshKeyReset('${js(id)}')"><button class="lt" onclick="sshFetchKey('${js(id)}')">Check host key</button></span>
-    <span class="mut">Through</span><span><select id="${id}-via" style="width:100%;min-width:0" onchange="sshKeyReset('${js(id)}')" title="Reach this server through another SSH server (a jump host). The agent never gets a tunnel or port."><option value="">— direct —</option>${viaOptions(curVia, {service:n.service, env:n.env})}</select></span>
+    <span class="mut adv">Through</span><span><select id="${id}-via" style="width:100%;min-width:0" onchange="sshKeyReset('${js(id)}')" title="Reach this server through another SSH server (a jump host). The agent never gets a tunnel or port."><option value="">— direct —</option>${viaOptions(curVia, {service:n.service, env:n.env})}</select></span>
     <span class="mut">Username</span><span><input id="${id}-user" value="${esc(n.user||t.user)}" placeholder="login user on the server, e.g. root or ubuntu" style="width:100%" ${editing?'readonly':''} oninput="sshFieldOk(this)" autocomplete="off"></span>
     <span class="mut">Host key</span>${keyBox}
     <span class="mut">Login with</span><span><label><input type="radio" name="${id}-how" value="pw" ${isKey?'':'checked'} onchange="sshHow('${js(id)}')"> password</label> &nbsp; <label><input type="radio" name="${id}-how" value="key" ${isKey?'checked':''} onchange="sshHow('${js(id)}')"> private key</label></span>
     <span class="mut" id="${id}-pwl">Password</span><input id="${id}-pw" type="password" autocomplete="new-password" placeholder="${pwHint}" oninput="sshFieldOk(this)">
     <span class="mut" id="${id}-ksl" style="display:none">Key</span><select id="${id}-ks" style="display:none;width:100%;min-width:0" onchange="sshKeyPick('${js(id)}')"><option value="">loading keys…</option></select>
     <span class="mut" id="${id}-kpl" style="display:none">Key passphrase</span><input id="${id}-kp" type="password" placeholder="only if the key has one" style="display:none" autocomplete="new-password">
-    <span class="mut">Sudo password</span><input id="${id}-sudo" type="password" placeholder="${sudoHint}" autocomplete="new-password">
+    <span class="mut adv">Sudo password</span><input id="${id}-sudo" type="password" placeholder="${sudoHint}" autocomplete="new-password">
     <span class="mut">Agent may</span><span style="display:flex;align-items:center;gap:10px"><input type="hidden" id="${id}-acc" value="${esc(n.access||'guarded')}">${(()=>{ const pid=accPicker(n.access||'guarded', v=>{ const h=document.getElementById(id+'-acc'); h.value=v; h.dataset.touched=1; accDesc(id); }); return pid.replace('class="accbtn"','class="accbtn" data-for-input="'+id+'-acc"'); })()}<span class="mut" id="${id}-accdesc" style="font-size:12.5px">${esc((ACCESS.find(a=>a.v===(n.access||'guarded'))||{}).label||'')}</span></span>
   </div>
   <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="go" id="${id}-save" onclick="sshSave('${js(id)}')">${mode==='need'?'Save &amp; resume':'Save'}</button>${modal?'<button class="lt" onclick="closeModal()">Cancel</button>':''} <span id="${id}-msg" class="mut" style="font-size:12.5px">${mode==='need'?'Saving checks the server\'s key, then resumes the agent\'s waiting call.':''}</span></div></div>`;
@@ -566,27 +593,27 @@ function sqlForm(n){
   <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="lt" title="Decline — the agent is told you refused and won't ask again for 30 minutes" onclick="dismissNeed({kind:'sql',service:'${js(n.service)}',env:'${js(n.env||'')}',host:'${js(n.host||'')}'})">Decline</button>`:''}</div>
   <div style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:7px 10px;align-items:center;max-width:680px">
     <b style="grid-column:1/-1;margin-top:2px">Connection</b>
-    ${row('Paste a URL',`<input id="${id}-url" placeholder="postgres://user:password@host:5432/db — split into the fields, never stored" onpaste="setTimeout(()=>sqlParseURL('${js(id)}'))" onchange="sqlParseURL('${js(id)}')">`)}
+    ${row('Paste a URL',`<input id="${id}-url" placeholder="postgres://user:password@host:5432/db — split into the fields, never stored" onpaste="setTimeout(()=>sqlParseURL('${js(id)}'))" onchange="sqlParseURL('${js(id)}')">`,'adv')}
     ${row('Name',`<span style="display:flex;gap:6px;align-items:center"><input id="${id}-svc" value="${esc(n.service||'')}" placeholder="e.g. shop-db" style="flex:1;min-width:0" ${modal&&mode!=='new'?'readonly':''}><span class="mut">engine</span><select id="${id}-engine" style="width:130px" onchange="sqlEngine('${js(id)}')">${opt([['postgres','Postgres'],['mysql','MySQL / MariaDB'],['sqlserver','SQL Server']],eng)}</select></span>`)}
     ${row('Server',`<span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(hp.host)}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sqlCertReset('${js(id)}')"><span class="mut">port</span><input id="${id}-port" value="${esc(hp.port||DBPORT[eng])}" style="width:62px" inputmode="numeric" oninput="sqlCertReset('${js(id)}')"></span>`)}
     ${row('Database',`<input id="${id}-database" value="${esc(n.database||db.database||'')}" placeholder="database name">`)}
-    ${row('Through',`<select id="${id}-via" style="width:100%;min-width:0" onchange="sqlCertReset('${js(id)}')" title="Reach the database through an SSH server (a jump host). The agent never gets a tunnel or port."><option value="">— direct —</option>${viaOptions(n.via||'', {service:'', env:''})}</select>`)}
+    ${row('Through',`<select id="${id}-via" style="width:100%;min-width:0" onchange="sqlCertReset('${js(id)}')" title="Reach the database through an SSH server (a jump host). The agent never gets a tunnel or port."><option value="">— direct —</option>${viaOptions(n.via||'', {service:'', env:''})}</select>`,'adv')}
     <b style="grid-column:1/-1;margin-top:6px">Login</b>
     ${row('User',`<input id="${id}-user" value="${esc(n.user||db.user||'')}" placeholder="database login, e.g. app_ro (DOMAIN\\user for Windows)" ${editing?'readonly':''} autocomplete="off">`)}
-    ${row('Login with',`<select id="${id}-login" onchange="sqlLogin('${js(id)}')">${opt([['','password'],['cert','client certificate (Postgres, MySQL)'],['windows','Windows / domain login (SQL Server, DOMAIN\\user)']],db.login||'')}</select>`)}
+    ${row('Login with',`<select id="${id}-login" onchange="sqlLogin('${js(id)}')">${opt([['','password'],['cert','client certificate (Postgres, MySQL)'],['windows','Windows / domain login (SQL Server, DOMAIN\\user)']],db.login||'')}</select>`,'adv')}
     ${row('Password',`<span style="display:flex;gap:10px;align-items:center;width:100%"><input id="${id}-pw" type="password" autocomplete="new-password" placeholder="${editing?'•••••••• saved — type to replace':''}" style="flex:1;min-width:0"><label class="mut" style="white-space:nowrap" id="${id}-pgl"><input type="checkbox" id="${id}-pgpass"> from .pgpass</label></span>`,'sql-pw')}
     ${row('Client certificate',`<textarea id="${id}-cert" rows="2" placeholder="${editing?'saved — paste to replace':'-----BEGIN CERTIFICATE-----'}" style="font:12px monospace"></textarea>`,'sql-cert')}
     ${row('Client key',`<textarea id="${id}-key" rows="2" placeholder="${editing?'saved — paste to replace':'-----BEGIN PRIVATE KEY-----'}" style="font:12px monospace"></textarea>`,'sql-cert')}
     <span></span><span class="mut" style="font-size:12.5px">Give the agent a login with only the permissions it needs — e.g. <span class="mono">db_datareader</span> on SQL Server, a read-only role on Postgres or MySQL. Teapot's read/write check is a convenience on top of those permissions, not a replacement (on SQL Server, reads rely on it alone).</span>
     <b style="grid-column:1/-1;margin-top:6px">Trust</b>
     ${row('TLS',`<select id="${id}-tls" onchange="sqlCertReset('${js(id)}')">${opt([['verify-full','verify-full — check the certificate and host name'],['verify-ca','verify-ca — check the certificate (needs the CA or a pin)'],['require','require — encrypt, trust the pinned certificate'],['disable','disable — only on localhost or through a jump host']],tls)}</select>`)}
-    ${row('CA certificate',`<textarea id="${id}-ca" rows="2" placeholder="optional PEM, for a private CA" style="font:12px monospace">${esc(db.ca||'')}</textarea>`)}
+    ${row('CA certificate',`<textarea id="${id}-ca" rows="2" placeholder="optional PEM, for a private CA" style="font:12px monospace">${esc(db.ca||'')}</textarea>`,'adv')}
     ${row('Server certificate',`<span><button class="lt" onclick="sqlCert('${js(id)}')">Check certificate</button> <span id="${id}-certinfo" class="mut" style="font-size:12.5px">${db.cert_pin?`pinned <span class="mono">${esc(db.cert_pin.slice(0,16))}…</span>`:'not pinned'}</span><input type="hidden" id="${id}-pin" value="${esc(db.cert_pin||'')}"></span>`)}
     <b style="grid-column:1/-1;margin-top:6px">Environment &amp; access</b>
     ${row('Environment',`<select id="${id}-envsel" style="width:160px" onchange="sqlEnvPick('${js(id)}')"><option value="">— none —</option>${STATE.environments.map(e=>`<option ${e.name===curEnv?'selected':''}>${esc(e.name)}</option>`).join('')}</select>`)}
     ${row('Agent may',`<span style="display:flex;align-items:center;gap:10px"><input type="hidden" id="${id}-acc" value="${esc(acc)}">${(()=>{ const pid=accPicker(acc, v=>{ const h=document.getElementById(id+'-acc'); h.value=v; h.dataset.touched=1; accDesc(id); }); return pid.replace('class="accbtn"','class="accbtn" data-for-input="'+id+'-acc"'); })()}<span class="mut" id="${id}-accdesc" style="font-size:12.5px">${esc((ACCESS.find(a=>a.v===acc)||{}).label||'')}</span></span>`)}
     <b style="grid-column:1/-1;margin-top:6px">Rules</b>
-    ${row('Extra reads',`<textarea id="${id}-ro" rows="2" placeholder="one per line, e.g. CALL report_daily — statements that start with these words count as reads" style="font:12px monospace">${esc((db.read_only||[]).join('\n'))}</textarea>`)}
+    ${row('Extra reads',`<textarea id="${id}-ro" rows="2" placeholder="one per line, e.g. CALL report_daily — statements that start with these words count as reads" style="font:12px monospace">${esc((db.read_only||[]).join('\n'))}</textarea>`,'adv')}
   </div>
   <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="lt" onclick="sqlTest('${js(id)}')">Test connection</button><button class="go" id="${id}-save" onclick="sqlSave('${js(id)}')">${mode==='need'?'Save &amp; resume':'Save'}</button>${modal?'<button class="lt" onclick="closeModal()">Cancel</button>':''} <span id="${id}-msg" class="mut" style="font-size:12.5px"></span></div></div>`;
 }
@@ -659,12 +686,12 @@ function winrmForm(n){
     <b style="grid-column:1/-1;margin-top:2px">Connection</b>
     ${row('Name',`<input id="${id}-svc" value="${esc(n.service||'')}" placeholder="e.g. dc1" ${modal&&mode!=='new'?'readonly':''}>`)}
     ${row('Server',`<span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(hp.host)}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sqlCertReset('${js(id)}')"><select id="${id}-scheme" style="width:200px" onchange="winrmScheme('${js(id)}')">${opt([['https','HTTPS (5986)'],['http','HTTP (5985) — tunnel only']],http?'http':'https')}</select><span class="mut">port</span><input id="${id}-port" value="${esc(hp.port||(http?'5985':'5986'))}" style="width:62px" inputmode="numeric" oninput="sqlCertReset('${js(id)}')"></span>`)}
-    ${row('Through',`<select id="${id}-via" style="width:100%;min-width:0" onchange="sqlCertReset('${js(id)}')" title="Reach the server through an SSH server (a jump host). Required for HTTP. The agent never gets a tunnel or port."><option value="">— direct —</option>${viaOptions(n.via||'', {service:'', env:''})}</select>`)}
+    ${row('Through',`<select id="${id}-via" style="width:100%;min-width:0" onchange="sqlCertReset('${js(id)}')" title="Reach the server through an SSH server (a jump host). Required for HTTP. The agent never gets a tunnel or port."><option value="">— direct —</option>${viaOptions(n.via||'', {service:'', env:''})}</select>`,'adv')}
     <b style="grid-column:1/-1;margin-top:6px">Login</b>
     ${row('User',`<input id="${id}-user" value="${esc(n.user||w.user||'')}" placeholder="Administrator, CORP\\svc_ops or svc_ops@corp.local" ${editing?'readonly':''} autocomplete="off">`)}
-    ${row('Login with',`<select id="${id}-login">${opt([['','NTLM — local or domain account'],['basic','Basic — local account, HTTPS only']],w.login||'')}</select>`)}
+    ${row('Login with',`<select id="${id}-login">${opt([['','NTLM — local or domain account'],['basic','Basic — local account, HTTPS only']],w.login||'')}</select>`,'adv')}
     ${row('Password',`<input id="${id}-pw" type="password" autocomplete="new-password" placeholder="${editing?'•••••••• saved — type to replace':''}">`)}
-    <span></span><span class="mut" style="font-size:12.5px">Give the agent an account with only the rights it needs — not an administrator, or a JEA-restricted account. Teapot's read/write check is a convenience on top of those rights, not a replacement.<br>Elevation: an administrator's WinRM session is already elevated, except for local admin accounts other than the built-in Administrator — Windows filters their token over the network (UAC remote restrictions) unless <span class="mono">LocalAccountTokenFilterPolicy</span> is set. Test connection shows <span class="mono">elevated: True/False</span>.</span>
+    <span class="adv"></span><span class="mut" style="font-size:12.5px">Give the agent an account with only the rights it needs — not an administrator, or a JEA-restricted account. Teapot's read/write check is a convenience on top of those rights, not a replacement.<br>Elevation: an administrator's WinRM session is already elevated, except for local admin accounts other than the built-in Administrator — Windows filters their token over the network (UAC remote restrictions) unless <span class="mono">LocalAccountTokenFilterPolicy</span> is set. Test connection shows <span class="mono">elevated: True/False</span>.</span>
     <b style="grid-column:1/-1;margin-top:6px" class="winrm-tls">Trust</b>
     ${row('Server certificate',`<span><button class="lt" onclick="winrmCert('${js(id)}')">Check certificate</button> <span id="${id}-certinfo" class="mut" style="font-size:12.5px">${w.cert_pin?`pinned <span class="mono">${esc(w.cert_pin.slice(0,16))}…</span>`:'not pinned — check it before saving'}</span><input type="hidden" id="${id}-pin" value="${esc(w.cert_pin||'')}"></span>`,'winrm-tls')}
     <b style="grid-column:1/-1;margin-top:6px">Environment &amp; access</b>
@@ -913,8 +940,8 @@ function apiForm(n){
     <b style="grid-column:1/-1">Connection</b>
     ${mode==='need'?row('Name',`<span style="display:flex;gap:6px;align-items:center"><input id="${id}-svc" value="${esc(n.service)}" placeholder="e.g. github or sonar" style="flex:1;min-width:0" title="the service's name — you can file it under another name than the agent asked for" oninput="apiNameEdit('${js(id)}')"><span class="mut">env</span><select id="${id}-envsel" style="width:130px" onchange="apiEnvPick('${js(id)}')">${envs.map(e=>`<option ${e===n.env?'selected':''}>${esc(e)}</option>`).join('')}</select></span>`):''}
     ${row('Host',`<input id="${id}-host" class="mono" value="${esc(host)}" title="the API's host: the only one a credential may be sent to" oninput="sqlCertReset('${js(id)}')">`)}
-    ${row('Base URL',`<input id="${id}-base" class="mono" value="${esc(host?'https://'+host+'/':'')}" placeholder="https://api.example.com/v1/me — Test connection GETs it">`)}
-    ${row('Through',`<select id="${id}-via" style="width:100%;min-width:0" onchange="sqlCertReset('${js(id)}')" title="Reach the API through an SSH server (a jump host). The agent never gets a tunnel."><option value="">— direct —</option>${viaOptions(n.via||'', {service:'', env:''})}</select>`)}
+    ${row('Base URL',`<input id="${id}-base" class="mono" value="${esc(host?'https://'+host+'/':'')}" placeholder="https://api.example.com/v1/me — Test connection GETs it">`,'adv')}
+    ${row('Through',`<select id="${id}-via" style="width:100%;min-width:0" onchange="sqlCertReset('${js(id)}')" title="Reach the API through an SSH server (a jump host). The agent never gets a tunnel."><option value="">— direct —</option>${viaOptions(n.via||'', {service:'', env:''})}</select>`,'adv')}
     <b style="grid-column:1/-1;margin-top:6px">Login</b>
     ${row('Auth',`<div style="min-width:0"><select id="${id}-mode" style="width:100%" onchange="apiMode('${js(id)}')">${opt([['bearer','Bearer token'],['basic','Basic auth'],['header','Custom header (e.g. X-API-Key)'],['query','Query parameter (e.g. ?api_key=…)'],['oauth2_cc','OAuth2 client credentials'],['sigv4','AWS Signature V4'],['mtls','Client certificate only (mTLS)'],['none','No auth']],m)}</select>${mode==='need'&&a.from?`<div class="mut" style="font-size:12px;margin-top:3px">Picked because ${esc(a.from)}</div>`:''}</div>`)}
     ${row(`<span id="${id}-keyl">Name</span>`,`<input id="${id}-key" class="mono" value="${esc(a.key||'')}">`,'api-key')}
@@ -926,18 +953,18 @@ function apiForm(n){
     ${row('Access key id',`<input id="${id}-akid" class="mono" autocomplete="off" placeholder="${saved||'AKIA…'}">`,'api-aws')}
     ${row(`<span id="${id}-vall">Token</span>`,`<input id="${id}-val" type="password" autocomplete="new-password" placeholder="${saved}">`,'api-val')}
     ${row('Session token',`<input id="${id}-stok" type="password" autocomplete="new-password" placeholder="optional (temporary credentials)">`,'api-aws')}
-    ${row('Saved as',`<input id="${id}-sec" class="mono" value="${esc(secName)}" title="the secret's name — the agent sees only this" oninput="this.dataset.touched=1">`,'api-sec')}
+    ${row('Saved as',`<input id="${id}-sec" class="mono" value="${esc(secName)}" title="the secret's name — the agent sees only this" oninput="this.dataset.touched=1">`,'api-sec adv')}
     <b style="grid-column:1/-1;margin-top:6px">Trust</b>
-    ${row('Server certificate',`<span><button class="lt" onclick="apiCert('${js(id)}')">Check certificate</button> <span id="${id}-certinfo" class="mut" style="font-size:12.5px">${pin?`pinned <span class="mono">${esc(pin.slice(0,16))}…</span>`:'not pinned — the system\'s trusted CAs decide'}</span><input type="hidden" id="${id}-pin" value="${esc(pin)}"></span>`)}
-    ${row('Private CA',`<textarea id="${id}-ca" rows="2" placeholder="optional: your organization's CA (-----BEGIN CERTIFICATE-----)" style="font:12px monospace">${esc(o.ca||'')}</textarea>`)}
-    ${row('Client certificate',`<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="${id}-cc" ${o.client_cert?'checked':''} onchange="apiMode('${js(id)}')"> present a client certificate (mTLS)</label>`)}
+    ${row('Server certificate',`<span><button class="lt" onclick="apiCert('${js(id)}')">Check certificate</button> <span id="${id}-certinfo" class="mut" style="font-size:12.5px">${pin?`pinned <span class="mono">${esc(pin.slice(0,16))}…</span>`:'not pinned — the system\'s trusted CAs decide'}</span><input type="hidden" id="${id}-pin" value="${esc(pin)}"></span>`,'adv')}
+    ${row('Private CA',`<textarea id="${id}-ca" rows="2" placeholder="optional: your organization's CA (-----BEGIN CERTIFICATE-----)" style="font:12px monospace">${esc(o.ca||'')}</textarea>`,'adv')}
+    ${row('Client certificate',`<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="${id}-cc" ${o.client_cert?'checked':''} onchange="apiMode('${js(id)}')"> present a client certificate (mTLS)</label>`,'adv')}
     ${row('Certificate',`<textarea id="${id}-cert" rows="2" placeholder="${editing&&o.client_cert?'saved — paste to replace':'-----BEGIN CERTIFICATE-----'}" style="font:12px monospace"></textarea>`,'api-cc')}
     ${row('Private key',`<textarea id="${id}-ckey" rows="2" placeholder="${editing&&o.client_cert?'saved — paste to replace':'-----BEGIN PRIVATE KEY-----'}" style="font:12px monospace"></textarea>`,'api-cc')}
     <b style="grid-column:1/-1;margin-top:6px">Access</b>
     ${row('Agent may',`<select id="${id}-acc" onchange="this.dataset.touched=1">${ACCESS.map(x=>`<option value="${esc(x.v)}" ${x.v===acc?'selected':''}>${esc(x.name+' — '+x.label)}</option>`).join('')}</select>`)}
     <b style="grid-column:1/-1;margin-top:6px">Rules</b>
-    ${row('Read POST paths',`<textarea id="${id}-rp" rows="2" placeholder="one per line, e.g. /search or /v1/query/* — POSTs here only read" style="font:12px monospace">${esc((o.read_paths||[]).join('\n'))}</textarea>`)}
-    ${row('GraphQL paths',`<textarea id="${id}-gql" rows="2" placeholder="besides any path ending in /graphql — queries read, mutations write" style="font:12px monospace">${esc((o.graphql_paths||[]).join('\n'))}</textarea>`)}
+    ${row('Read POST paths',`<textarea id="${id}-rp" rows="2" placeholder="one per line, e.g. /search or /v1/query/* — POSTs here only read" style="font:12px monospace">${esc((o.read_paths||[]).join('\n'))}</textarea>`,'adv')}
+    ${row('GraphQL paths',`<textarea id="${id}-gql" rows="2" placeholder="besides any path ending in /graphql — queries read, mutations write" style="font:12px monospace">${esc((o.graphql_paths||[]).join('\n'))}</textarea>`,'adv')}
   </div>
   <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="lt" onclick="apiTest('${js(id)}')">Test connection</button><button class="go" id="${id}-save" onclick="saveAPI('${js(id)}')">${mode==='need'?'Save &amp; resume':'Save'}</button>${modal?'<button class="lt" onclick="closeModal()">Cancel</button>':''} <span id="${id}-msg" class="mut" style="font-size:12.5px"></span></div></div>`; }
 // apiShow shows or hides the rows marked cls (label and field).

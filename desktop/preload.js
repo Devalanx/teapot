@@ -9,4 +9,8 @@ contextBridge.exposeInMainWorld('teapot', {
     kind: String((n && n.kind) || ''), service: String((n && n.service) || ''),
     env: String((n && n.env) || ''), detail: String((n && n.detail) || ''),
   }),
+  // The corner popup: fit its height, slide away, or open the full window.
+  popupSize: (h) => ipcRenderer.send('popup-size', Number(h) || 0),
+  popupDone: () => ipcRenderer.send('popup-done'),
+  openFull: (url) => ipcRenderer.send('popup-open-full', String(url || '')),
 })

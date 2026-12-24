@@ -669,7 +669,7 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 		defer cancel()
 	}
 	r.Injections = append([]store.Injection(nil), r.Injections...) // callOnce may append; don't touch the caller's slice
-	moved := ""                                                    // the user set the API up under another name/env than the agent asked for
+	moved := e.identify(&r)                                        // the names Teapot (or the user) uses for this API, when they differ from the agent's
 	for {
 		res, needs, err := e.callOnce(ctx, r)
 		if err != nil || len(needs) == 0 {
@@ -706,6 +706,9 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 			if to, ok := e.takeAPIAnswer(n); ok && (to[0] != r.Service || to[1] != r.Env) {
 				r.Service, r.Env = to[0], to[1]
 				moved = fmt.Sprintf("The user set this API up as service %q, env %q — use those from now on.", r.Service, r.Env)
+				if note := e.identify(&r); note != "" {
+					moved += " " + note
+				}
 			}
 		}
 	}

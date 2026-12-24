@@ -9,7 +9,7 @@
 //  • hardened — /etc/teapot/hardened.json exists: the broker is the `teapot` system
 //    user's daemon. Never spawn `teapot ui`; load its console, where the human logs
 //    in with the vault passphrase. `teapot mcp` (a proxy) re-launches us on a need.
-const { app, BrowserWindow, ipcMain, Notification } = require('electron')
+const { app, BrowserWindow, ipcMain, Notification, screen } = require('electron')
 const { spawn } = require('child_process')
 const fs = require('fs')
 const os = require('os')
@@ -18,6 +18,12 @@ const readline = require('readline')
 
 let child = null
 let win = null
+let pop = null // the request popup at the screen corner (see showPopup)
+
+// The popup places itself at the screen corner. Wayland doesn't let apps position
+// their windows, so run under XWayland there (Electron 33 does by default; this
+// keeps it so if a newer Electron defaults to native Wayland).
+if (process.env.XDG_SESSION_TYPE === 'wayland') app.commandLine.appendSwitch('ozone-platform', 'x11')
 
 // --url-stdin → the console URL to load (attached mode) arrives on stdin. It carries
 // a one-time console login, so it never travels in argv or the environment, which
@@ -38,6 +44,9 @@ if (!gotLock) {
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     const u = (data && data.url) || ''
     if (!win) return
+    // A request: show it in the corner popup, unless the main window is already
+    // in front of the user (its banner shows the request there).
+    if (trustedConsole(u) && fragmentNeed(u).kind && !(win.isVisible() && win.isFocused())) return showPopup(u)
     if (trustedConsole(u)) notifyNeed(fragmentNeed(u)) // before focusing: only when the window wasn't focused
     if (win.isMinimized()) win.restore()
     win.show()
@@ -94,6 +103,7 @@ const recentNotes = new Map()
 const liveNotes = new Set() // keep a reference so the click handler isn't collected
 function notifyNeed(n) {
   if (!win || win.isDestroyed() || win.isFocused()) return
+  if (pop && !pop.isDestroyed()) return // the popup is the notification
   const key = [n.kind, n.service, n.env, n.detail].join('|')
   const now = Date.now()
   for (const [k, t] of recentNotes) if (t < now - 15000) recentNotes.delete(k)
@@ -143,8 +153,9 @@ function lockNavigation(w) {
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 }
 
-function createWindow() {
+function createWindow(show = true) {
   win = new BrowserWindow({
+    show,
     width: 1100,
     height: 760,
     title: 'Teapot',
@@ -299,6 +310,92 @@ function startDaemon(passphrase) {
   })
 }
 
+// ---- request popup -----------------------------------------------------------
+// A narrow window that slides up at the bottom-right corner with just the request
+// and the fields it needs. It fits its height to the page and slides away once
+// nothing waits. The full window stays where it was.
+const POP_W = 400, POP_GAP = 12
+function popArea() { return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea }
+function popSlide(h, show, done) {
+  const a = popArea(), x = a.x + a.width - POP_W - POP_GAP
+  const up = a.y + a.height - h - POP_GAP, down = a.y + a.height
+  const [from, to] = show ? [down, up] : [pop.getBounds().y, down]
+  const t0 = Date.now(), ms = 200
+  const step = () => {
+    if (!pop || pop.isDestroyed()) return
+    const k = Math.min(1, (Date.now() - t0) / ms), e = 1 - Math.pow(1 - k, 3)
+    pop.setBounds({ x, y: Math.round(from + (to - from) * e), width: POP_W, height: h })
+    if (k < 1) setTimeout(step, 16)
+    else if (done) done()
+  }
+  step()
+}
+function showPopup(u) {
+  if (pop && !pop.isDestroyed()) {
+    // Already up: the page polls and shows the new request itself. Only another
+    // Teapot (another agent session) needs a reload.
+    if (!sameConsole(pop.webContents.getURL(), u)) pop.loadURL(u + '&popup=1')
+    pop.showInactive()
+    return
+  }
+  pop = new BrowserWindow({
+    width: POP_W, height: 200, show: false, frame: false, resizable: false,
+    alwaysOnTop: true, skipTaskbar: true, minimizable: false, maximizable: false,
+    fullscreenable: false, focusable: true, title: 'Teapot',
+    icon: path.join(__dirname, 'icon.png'), backgroundColor: '#0f1115',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+  })
+  pop.setAlwaysOnTop(true, 'pop-up-menu')
+  lockNavigation(pop)
+  pop.on('closed', () => { pop = null; quitIfIdle() })
+  pop.loadURL(u + '&popup=1')
+  pop.shown = false
+}
+function popFrom(e) { return pop && !pop.isDestroyed() && e.sender === pop.webContents && trustedConsole(e.senderFrame.url) }
+ipcMain.on('popup-size', (e, h) => {
+  if (!popFrom(e)) return
+  const a = popArea()
+  h = Math.max(120, Math.min(Math.round(Number(h) || 0), Math.round(a.height * 0.85)))
+  if (!pop.shown) { // first fit: slide up into view
+    pop.shown = true
+    popSlide(h, true)
+    pop.showInactive() // don't steal the keyboard from what the user is typing in
+    popShot()
+    return
+  }
+  const b = pop.getBounds()
+  if (b.height !== h) pop.setBounds({ x: b.x, y: a.y + a.height - h - POP_GAP, width: POP_W, height: h })
+})
+ipcMain.on('popup-done', (e) => {
+  if (!popFrom(e)) return
+  if (!pop.shown) return pop.destroy()
+  popSlide(pop.getBounds().height, false, () => { if (pop && !pop.isDestroyed()) pop.destroy() })
+})
+ipcMain.on('popup-open-full', async (e, u) => {
+  if (!popFrom(e) || !trustedConsole(u) || !win || win.isDestroyed()) return
+  ownOrigin = ownOrigin || new URL(u).origin
+  await win.loadURL(u)
+  win.show()
+  win.focus()
+  pop.destroy()
+})
+// Dev aid: TEAPOT_SHOT=<file> → capture the popup to that PNG (+ its bounds in
+// <file>.txt) once it has slid in.
+function popShot() {
+  const out = process.env.TEAPOT_SHOT
+  if (!out) return
+  setTimeout(async () => {
+    if (!pop || pop.isDestroyed()) return
+    try {
+      fs.writeFileSync(out, (await pop.webContents.capturePage()).toPNG())
+      fs.writeFileSync(out + '.txt', JSON.stringify({ bounds: pop.getBounds(), area: popArea() }))
+    } catch (e) { process.stderr.write('shot failed: ' + e.message + '\n') }
+  }, 900)
+}
+// quitIfIdle: launched only for a request (no full window shown), the app goes
+// away with its last popup.
+function quitIfIdle() { if (win && !win.isDestroyed() && !win.isVisible() && !child) app.quit() }
+
 // Notifications from the console page: only a trusted Teapot console may ask.
 ipcMain.on('notify', (e, n) => {
   const from = (e.senderFrame && e.senderFrame.url) || ''
@@ -308,12 +405,16 @@ ipcMain.on('notify', (e, n) => {
 
 app.whenReady().then(async () => {
   if (!gotLock) return // a second launch only hands its URL to the running window
-  createWindow()
+  createWindow(!(trustedConsole(launchURL) && fragmentNeed(launchURL).kind)) // launched for a request: popup only
 
   // Attached mode: a daemon is already up, just load its console.
   const attached = launchURL
   if (trustedConsole(attached)) {
     ownOrigin = new URL(attached).origin
+    if (fragmentNeed(attached).kind) { // launched for a request: just the popup
+      showPopup(attached)
+      return
+    }
     await win.loadURL(attached)
     maybeShoot()
     return

@@ -124,7 +124,9 @@ its window for the user to add it (host, auth type, token, access) and your call
 then runs. Pass `auth` from the API's docs so the right method is preselected:
 `bearer`, `basic`, `header:<name>` (e.g. `header:X-API-Key`), `query:<param>`, `none`.
 If the user saves it under another service/env, the result says so — use those after. `decision:"setup"` means they haven't finished: tell them, then retry the same
-call. Reuse the same stable `code` for the same API. Secrets only go to the env's
+call. Reuse the same stable `code` for the same API. Teapot knows an API by its host
+and path: if it is already set up under another service, env or code (say, by another
+session), the call runs there and the result names them — use those from now on. Secrets only go to the env's
 allowed hosts.
 
 ## Access levels and decisions

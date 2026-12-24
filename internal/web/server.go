@@ -211,6 +211,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/env-stop", s.guard(s.handleEnvStop))
 	s.mux.HandleFunc("GET /api/audit/export", s.guard(s.handleAuditExport)) // read-only: the audit log is never deletable here
 	s.mux.HandleFunc("POST /api/unlock", s.guard(s.handleUnlock))
+	// A fresh one-time launch URL, so the desktop popup can open the full window
+	// (each window keeps its own session; the token itself never leaves this page).
+	s.mux.HandleFunc("POST /api/launch", s.guard(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"url": s.LaunchURL()})
+	}))
 	s.mux.HandleFunc("POST /api/passphrase-to-keychain", s.guard(s.handlePassphraseToKeychain))
 }
 
