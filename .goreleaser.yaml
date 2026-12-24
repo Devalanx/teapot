@@ -1,0 +1,87 @@
+# Release Teapot's command-line binary to GitHub Releases, Homebrew (macOS + Linux),
+# winget (Windows) and .deb/.rpm. Runs from .github/workflows/release.yml on a v* tag.
+# Local check: goreleaser release --snapshot --clean
+version: 2
+
+project_name: teapot
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - main: ./cmd/teapot
+    binary: teapot
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{.Version}}"]
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    files: [LICENSE, README.md]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
+
+brews:
+  - name: teapot
+    homepage: https://github.com/Devalanx/teapot
+    description: Local credential broker for AI agents — holds secrets, runs SSH/SQL/WinRM/HTTP for them
+    license: MIT
+    directory: Formula
+    repository:
+      owner: Devalanx
+      name: homebrew-tap
+      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
+    commit_author:
+      name: Devalanx
+      email: devalanx@users.noreply.github.com
+    install: |
+      bin.install "teapot"
+    test: |
+      system "#{bin}/teapot", "version"
+    caveats: |
+      Connect Teapot to Claude Code (skill, guard hook, MCP server):
+        teapot setup
+
+winget:
+  - name: Teapot
+    publisher: Devalanx
+    package_identifier: Devalanx.Teapot
+    short_description: Local credential broker for AI agents
+    description: Holds secrets and runs SSH, SQL, WinRM and HTTP calls for AI agents, so they never see a secret.
+    license: MIT
+    homepage: https://github.com/Devalanx/teapot
+    publisher_url: https://github.com/Devalanx
+    release_notes_url: https://github.com/Devalanx/teapot/releases/tag/{{ .Tag }}
+    tags: [ai, agents, secrets, ssh, mcp]
+    commit_author:
+      name: Devalanx
+      email: devalanx@users.noreply.github.com
+    repository:
+      owner: Devalanx
+      name: winget-pkgs
+      branch: "teapot-{{ .Version }}"
+      token: "{{ .Env.TAP_GITHUB_TOKEN }}"
+      pull_request:
+        enabled: true
+        base:
+          owner: microsoft
+          name: winget-pkgs
+          branch: master
+
+nfpms:
+  - package_name: teapot
+    homepage: https://github.com/Devalanx/teapot
+    maintainer: Devalanx <devalanx@users.noreply.github.com>
+    description: Local credential broker for AI agents
+    license: MIT
+    formats: [deb, rpm]

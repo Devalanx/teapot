@@ -241,6 +241,19 @@ Teapot's own files and your private keys — so the safe path is also the only p
 
 ## Get started
 
+Install the command-line tool with your package manager, then connect it to Claude Code:
+
+```sh
+brew install devalanx/tap/teapot        # macOS, Linux
+winget install Devalanx.Teapot          # Windows
+teapot setup                            # skill, guard hook, deny rules, MCP server
+```
+
+`.deb` and `.rpm` packages are on the [releases page](https://github.com/Devalanx/teapot/releases).
+Without the desktop app, Teapot opens its window in Chrome/Chromium (or your browser).
+
+From source, with the desktop app (Linux):
+
 ```sh
 git clone git@github.com:Devalanx/teapot.git && cd teapot
 ./install.sh

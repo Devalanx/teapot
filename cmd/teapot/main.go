@@ -71,6 +71,11 @@ func main() {
 		err = cmdUnlock(args)
 	case "hardened":
 		err = cmdHardened(args)
+	case "setup":
+		err = cmdSetup(args)
+	case "version", "--version":
+		fmt.Println("teapot", version)
+		return
 	case "daemon":
 		err = cmdDaemon(args)
 	case "-h", "--help", "help":
@@ -103,6 +108,8 @@ func usage() {
   teapot ssh key <service> <env> <keyfile>      store a private key for the SSH target
   teapot ssh password <service> <env>           store a password for the SSH target (prompts, hidden)
   teapot ssh run <service> <env> <command...>   run a command through the gate (stdin is passed through)
+  teapot setup                                  connect Teapot to Claude Code (skill, guard hook, deny rules, MCP server)
+  teapot version                                print the version
   teapot audit verify                           check the audit log (edits, forged, missing or cut-off records)
   teapot audit export [--out file]              write the audit log (JSONL)
   teapot ui                                     open the console (manage secrets, hosts, access, activity)
