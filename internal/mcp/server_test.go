@@ -235,3 +235,24 @@ func TestWinRMExecTool(t *testing.T) {
 		t.Fatalf("list_services: %s", b)
 	}
 }
+
+// The call tool tells the agent the GraphQL rules and that some auth is user-only.
+func TestCallDescriptionHTTPRules(t *testing.T) {
+	cs, ctx := connect(t, testEngine(t))
+	tools, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tl := range tools.Tools {
+		if tl.Name != "call" {
+			continue
+		}
+		for _, want := range []string{"GraphQL", "subscriptions are refused", "oauth2_cc", "sigv4", "set up by the user"} {
+			if !strings.Contains(tl.Description, want) {
+				t.Errorf("call description lacks %q", want)
+			}
+		}
+		return
+	}
+	t.Fatal("call not listed")
+}
