@@ -171,6 +171,7 @@ func (m *Memory) UpsertEnv(service string, env Env) error {
 		env.Hosts = []string{}
 	}
 	env.SSH, env.DB, env.WinRM = copySSH(env.SSH), copyDB(env.DB), copyWinRM(env.WinRM) // the caller keeps its own copy
+	env.API = copyAPI(env.API)
 	s.Envs[env.Name] = env
 	return nil
 }
@@ -362,6 +363,7 @@ func (m *Memory) GetEnv(service, env string) (Env, bool) {
 	}
 	e, ok := s.Envs[env]
 	e.SSH, e.DB, e.WinRM = copySSH(e.SSH), copyDB(e.DB), copyWinRM(e.WinRM) // don't hand out a pointer into the store
+	e.API = copyAPI(e.API)
 	return e, ok
 }
 
@@ -405,6 +407,27 @@ func copyWinRM(p *WinRMEndpoint) *WinRMEndpoint {
 		w.Via = &via
 	}
 	return &w
+}
+
+// copyAPI deep-copies an API env's HTTP settings, like copySSH.
+func copyAPI(p *APIOptions) *APIOptions {
+	if p == nil {
+		return nil
+	}
+	a := *p
+	if p.Pins != nil {
+		a.Pins = make(map[string]string, len(p.Pins))
+		for k, v := range p.Pins {
+			a.Pins[k] = v
+		}
+	}
+	if p.Via != nil {
+		v := *p.Via
+		a.Via = &v
+	}
+	a.ReadPaths = append([]string(nil), p.ReadPaths...)
+	a.GraphQLPaths = append([]string(nil), p.GraphQLPaths...)
+	return &a
 }
 
 func (m *Memory) AppendActivity(a Activity) (int64, error) {
@@ -478,6 +501,7 @@ func cloneService(s *Service) *Service {
 		hosts := append([]string(nil), v.Hosts...)
 		v.Hosts = hosts
 		v.SSH, v.DB, v.WinRM = copySSH(v.SSH), copyDB(v.DB), copyWinRM(v.WinRM)
+		v.API = copyAPI(v.API)
 		cp.Envs[k] = v
 	}
 	return cp

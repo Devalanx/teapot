@@ -29,6 +29,7 @@ type Env struct {
 	SSH      *SSHEndpoint   `json:"ssh,omitempty"`      // set = this env is an SSH target
 	DB       *DBEndpoint    `json:"db,omitempty"`       // set = this env is a database login
 	WinRM    *WinRMEndpoint `json:"winrm,omitempty"`    // set = this env is a Windows login (WinRM)
+	API      *APIOptions    `json:"api,omitempty"`      // HTTP settings of an API env (trust, jump host, read rules)
 }
 
 // HasEndpoint reports whether e is a login (SSH, database or Windows) rather than
@@ -88,6 +89,21 @@ type WinRMEndpoint struct {
 	Via      *ViaRef  `json:"via,omitempty"`
 }
 
+// APIOptions are an API env's HTTP settings (spec §6, HTTP column). Pins maps a
+// host (lower case) to the SHA-256 (hex) of its pinned TLS leaf certificate; CA is
+// a PEM for a private CA. Both are public. ClientCert presents HTTP_CLIENT_CERT and
+// HTTP_CLIENT_KEY from the vault (mTLS). Via is the SSH server to go through (it
+// needs a non-empty Hosts). ReadPaths are POST paths that only read; GraphQLPaths
+// are GraphQL endpoints besides any path ending in /graphql.
+type APIOptions struct {
+	CA           string            `json:"ca,omitempty"`
+	Pins         map[string]string `json:"pins,omitempty"`
+	ClientCert   bool              `json:"client_cert,omitempty"`
+	Via          *ViaRef           `json:"via,omitempty"`
+	ReadPaths    []string          `json:"read_paths,omitempty"`
+	GraphQLPaths []string          `json:"graphql_paths,omitempty"`
+}
+
 // Service is an API the agent calls, with one or more environments. Auth is the
 // service's default credential SHAPE (mode + slot + secret NAME), configured once by
 // the human and auto-applied to every call so the agent never handles secrets. The
@@ -116,13 +132,19 @@ type AuthFlow struct {
 }
 
 // Injection describes how a secret is placed into a request, WITHOUT the value.
-// Mode ∈ {bearer, basic, header, query}. Key is the header name, query key, or
-// basic-auth username as appropriate. Secret is the secret NAME (never the value),
-// so an activity can be replayed/exported as a {{Secret}} placeholder.
+// Mode ∈ {bearer, basic, header, query, form, oauth2_cc, sigv4}. Key is the header
+// name, query key, form field, basic-auth username or OAuth2 client id. Secret is
+// the secret NAME (never the value), so an activity can be replayed or exported as
+// a {{Secret}} placeholder. oauth2_cc and sigv4 are set up by the human only.
 type Injection struct {
-	Mode   string `json:"mode"`
-	Key    string `json:"key,omitempty"`
-	Secret string `json:"secret"`
+	Mode       string `json:"mode"`
+	Key        string `json:"key,omitempty"`
+	Secret     string `json:"secret"`
+	TokenURL   string `json:"token_url,omitempty"`   // oauth2_cc
+	Scope      string `json:"scope,omitempty"`       // oauth2_cc
+	ClientAuth string `json:"client_auth,omitempty"` // oauth2_cc: "" (form body) | basic
+	Region     string `json:"region,omitempty"`      // sigv4, e.g. us-east-1
+	AWSService string `json:"aws_service,omitempty"` // sigv4, e.g. s3, execute-api
 }
 
 // Activity is one logged call. The response body is already redacted and capped,
