@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/elitesoft/teapot/internal/dbexec"
 	"github.com/elitesoft/teapot/internal/policy"
 	"github.com/elitesoft/teapot/internal/store"
+	"github.com/elitesoft/teapot/internal/winrmexec"
 )
 
 // SQLRunner reaches databases (dbexec.Drivers; a fake in tests).
@@ -16,6 +18,23 @@ type SQLRunner interface {
 	Exec(ctx context.Context, t dbexec.Target, a dbexec.Auth, dial dbexec.DialFunc, r dbexec.Request) (dbexec.Result, error)
 	FetchCert(ctx context.Context, t dbexec.Target, dial dbexec.DialFunc) (*x509.Certificate, error)
 	Version(ctx context.Context, t dbexec.Target, a dbexec.Auth, dial dbexec.DialFunc) (string, error)
+}
+
+// WinRMRunner reaches Windows servers (winrmexec.Client; a fake in tests).
+type WinRMRunner interface {
+	Run(ctx context.Context, t winrmexec.Target, password string, dial winrmexec.DialFunc, r winrmexec.Request) (winrmexec.Result, error)
+	FetchCert(ctx context.Context, t winrmexec.Target, dial winrmexec.DialFunc) (*x509.Certificate, error)
+}
+
+// hopFailMsg is the message for a jump-host failure, with plan 2's hint when its
+// host key changed (AC-20, as SSHExec says it; shared by the connectors).
+func hopFailMsg(errMsg string, he *hopError) string {
+	msg := "connection failed: " + errMsg
+	if strings.Contains(he.Error(), "host key mismatch") {
+		msg += " — the jump host's host key CHANGED (possible man-in-the-middle). Do not retry; tell the user to verify " +
+			he.hop + " and set it up again in the Teapot window."
+	}
+	return msg
 }
 
 // The connector contract (spec §1): plain data in and out, so phase-2 plugins

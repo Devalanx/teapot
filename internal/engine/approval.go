@@ -229,6 +229,8 @@ func (e *Engine) ApprovalHistory(service string) []ApprovalEntry {
 			kind = "ssh"
 		case strings.HasPrefix(action, "sql:"):
 			kind = "sql"
+		case strings.HasPrefix(action, "winrm:"):
+			kind = "winrm"
 		}
 		out = append(out, ApprovalEntry{ApprovalRecord: store.ApprovalRecord{Key: k, Service: parts[0], Env: parts[1],
 			Kind: kind, Action: action, Decision: "always"}, Active: true})

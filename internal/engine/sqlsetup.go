@@ -148,8 +148,8 @@ func (e *Engine) SetupSQL(s SQLSetup) error {
 	if s.Env == "" {
 		s.Env = e.envNameFor(s.Service, "sql", s.User)
 	}
-	if cur, ok := e.store.GetEnv(s.Service, s.Env); ok && cur.SSH != nil {
-		return fmt.Errorf("%s/%s is an SSH user: an environment holds one kind of endpoint", s.Service, s.Env)
+	if cur, ok := e.store.GetEnv(s.Service, s.Env); ok && (cur.SSH != nil || cur.WinRM != nil) {
+		return fmt.Errorf("%s/%s is a %s login: an environment holds one kind of endpoint", s.Service, s.Env, envKind(cur))
 	}
 	if db.Via != nil {
 		if err := e.checkVia(s.Service, s.Env, db.Via); err != nil {

@@ -204,12 +204,7 @@ func (e *Engine) sqlErrMsg(cr connResult, r SQLRequest) string {
 		}
 		return msg
 	case errors.As(cr.Err, &he):
-		msg := "connection failed: " + cr.ErrMsg
-		if strings.Contains(he.Error(), "host key mismatch") { // AC-20, as SSHExec says it
-			msg += " — the jump host's host key CHANGED (possible man-in-the-middle). Do not retry; tell the user to verify " +
-				he.hop + " and set it up again in the Teapot window."
-		}
-		return msg
+		return hopFailMsg(cr.ErrMsg, he)
 	case errors.As(cr.Err, &ce):
 		msg := "connection failed: " + cr.ErrMsg
 		if errors.Is(cr.Err, dbexec.ErrCertChanged) {
@@ -347,10 +342,23 @@ func (e *Engine) resolveSQLTarget(r *SQLRequest) (hint store.DBEndpoint, err err
 	return hint, nil
 }
 
+// envKind is the kind of login an env holds ("" for an API environment).
+func envKind(en store.Env) string {
+	switch {
+	case en.SSH != nil:
+		return KindSSH
+	case en.WinRM != nil:
+		return KindWinRM
+	case en.DB != nil:
+		return KindSQL
+	}
+	return ""
+}
+
 // envNameFor names a new env for a login of kind: the user name, or
-// "<kind>:<user>" when that name is already another kind's env (spec §1). Env
-// names can't hold "\", so DOMAIN\user becomes DOMAIN.user (calls still match
-// on DB.User).
+// "<kind>:<user>" when that name is already another kind's env (spec §1, AC-50).
+// Env names can't hold "\", so DOMAIN\user becomes DOMAIN.user (calls still
+// match on the endpoint's User).
 func (e *Engine) envNameFor(service, kind, user string) string {
 	user = strings.ReplaceAll(user, `\`, ".")
 	s, ok := e.store.GetService(service)
@@ -358,10 +366,7 @@ func (e *Engine) envNameFor(service, kind, user string) string {
 		return user
 	}
 	en, ok := s.Envs[user]
-	if !ok || (kind == "sql" && en.DB != nil) || (kind == "ssh" && en.SSH != nil) {
-		return user
-	}
-	if en.SSH == nil && en.DB == nil && len(en.Hosts) == 0 {
+	if !ok || envKind(en) == kind || (envKind(en) == "" && len(en.Hosts) == 0) {
 		return user
 	}
 	return kind + ":" + user
