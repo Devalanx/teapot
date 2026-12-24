@@ -28,9 +28,14 @@ type svcDTO struct {
 	Envs        []envDTO `json:"envs"`
 }
 type authDTO struct {
-	Mode   string `json:"mode"`
-	Key    string `json:"key,omitempty"`
-	Secret string `json:"secret"`
+	Mode       string `json:"mode"`
+	Key        string `json:"key,omitempty"`
+	Secret     string `json:"secret"`
+	TokenURL   string `json:"token_url,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+	ClientAuth string `json:"client_auth,omitempty"`
+	Region     string `json:"region,omitempty"`
+	AWSService string `json:"aws_service,omitempty"`
 }
 type envDTO struct {
 	Name     string              `json:"name"`
@@ -42,6 +47,7 @@ type envDTO struct {
 	Login    *engine.SSHUserInfo `json:"login,omitempty"` // SSH login details (no secret values)
 	DB       *dbDTO              `json:"db,omitempty"`    // database login (no secret values)
 	WinRM    *winrmDTO           `json:"winrm,omitempty"` // Windows login (no secret values)
+	API      *apiDTO             `json:"api,omitempty"`   // API env's HTTP settings (no secret values)
 	Secrets  []secretDTO         `json:"secrets"`
 }
 
@@ -69,6 +75,16 @@ type winrmDTO struct {
 	CertPin  string   `json:"cert_pin,omitempty"`
 	ReadOnly []string `json:"read_only,omitempty"`
 }
+// apiDTO is an API env's HTTP settings for the console. Pins and the CA are
+// public; the client key and every token stay in the vault.
+type apiDTO struct {
+	CA           string            `json:"ca,omitempty"`
+	Pins         map[string]string `json:"pins,omitempty"`
+	ClientCert   bool              `json:"client_cert,omitempty"`
+	ReadPaths    []string          `json:"read_paths,omitempty"`
+	GraphQLPaths []string          `json:"graphql_paths,omitempty"`
+}
+
 type secretDTO struct {
 	Name     string `json:"name"`
 	Disabled bool   `json:"disabled"`
@@ -96,7 +112,9 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		sd.Kind, sd.Detail, sd.AlsoAPI = s.eng.ServiceKind(svc)
 		sd.Environment = svc.Environment
 		if svc.Auth != nil {
-			sd.Auth = &authDTO{Mode: svc.Auth.Mode, Key: svc.Auth.Key, Secret: svc.Auth.Secret}
+			a := svc.Auth
+			sd.Auth = &authDTO{Mode: a.Mode, Key: a.Key, Secret: a.Secret, TokenURL: a.TokenURL, Scope: a.Scope,
+				ClientAuth: a.ClientAuth, Region: a.Region, AWSService: a.AWSService}
 		}
 		for _, name := range store.EnvNames(svc) {
 			ev, ok := svc.Envs[name]
@@ -132,6 +150,12 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 				ed.WinRM = &winrmDTO{Addr: wr.Addr, User: wr.User, Login: wr.Login, HTTP: wr.HTTP, CertPin: wr.CertPin, ReadOnly: wr.ReadOnly}
 				if wr.Via != nil {
 					ed.Via = wr.Via.String()
+				}
+			}
+			if a := ev.API; a != nil {
+				ed.API = &apiDTO{CA: a.CA, Pins: a.Pins, ClientCert: a.ClientCert, ReadPaths: a.ReadPaths, GraphQLPaths: a.GraphQLPaths}
+				if a.Via != nil {
+					ed.Via = a.Via.String()
 				}
 			}
 			sd.Envs = append(sd.Envs, ed)
@@ -310,18 +334,6 @@ func (s *Server) handleAllow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.eng.ClearNeeds()
-	ok(w)
-}
-
-func (s *Server) handleAPISetup(w http.ResponseWriter, r *http.Request) {
-	var b struct{ Service, Env, Host, Mode, Key, Secret, Value, Access string }
-	if !decode(w, r, &b) {
-		return
-	}
-	if err := s.eng.SetupAPI(b.Service, b.Env, b.Host, b.Mode, b.Key, b.Secret, b.Value, b.Access); err != nil {
-		httpErr(w, err)
-		return
-	}
 	ok(w)
 }
 
