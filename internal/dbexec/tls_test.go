@@ -2,9 +2,12 @@ package dbexec
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -125,6 +128,37 @@ func TestFetchCertSendsNoLogin(t *testing.T) {
 		}
 		if s := <-got; s != "" {
 			t.Fatalf("%s: server received %q", c.engine, s)
+		}
+	}
+}
+
+// AC-44 (shared): a pinned config accepts only the pinned certificate and
+// reports a mismatch.
+func TestPinnedTLS(t *testing.T) {
+	if _, _, err := PinnedTLS("", "h"); err == nil {
+		t.Fatal("a pin is required")
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	good := CertPin(srv.Certificate())
+	for _, c := range []struct {
+		pin string
+		ok  bool
+	}{{good, true}, {strings.ToUpper(good), true}, {strings.Repeat("0", 64), false}} {
+		cfg, changed, err := PinnedTLS(c.pin, "winbox.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn, err := tls.Dial("tcp", srv.Listener.Addr().String(), cfg)
+		if c.ok {
+			if err != nil || changed() != nil {
+				t.Fatalf("pin %s: %v %v", c.pin[:8], err, changed())
+			}
+			conn.Close()
+			continue
+		}
+		if err == nil || !errors.Is(changed(), ErrCertChanged) {
+			t.Fatalf("mismatch must fail with ErrCertChanged: %v %v", err, changed())
 		}
 	}
 }

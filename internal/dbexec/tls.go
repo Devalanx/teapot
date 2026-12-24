@@ -63,6 +63,21 @@ func tlsConfig(t TLS, host string) (*tls.Config, error) {
 	return c, err
 }
 
+// PinnedTLS is a client TLS config (TLS 1.2+) that accepts only the server
+// certificate pinned as pin, like an SSH host key, plus a probe that returns
+// the ErrCertChanged error seen during a handshake (nil if none). For connectors
+// that always pin (WinRM).
+func PinnedTLS(pin, host string) (*tls.Config, func() error, error) {
+	if pin == "" {
+		return nil, nil, errors.New("pin the server's certificate first (Check certificate shows it)")
+	}
+	cfg, st, err := tlsConfigState(TLS{Mode: "require", Pin: pin}, host)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, st.get, nil
+}
+
 func tlsConfigState(t TLS, host string) (*tls.Config, *tlsState, error) {
 	st := &tlsState{}
 	c, err := buildTLS(t, host, st)
