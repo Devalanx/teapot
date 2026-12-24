@@ -353,16 +353,31 @@ lasts 30 min, a pending approval lives `Config.Wait` + 2 s (2 min when Wait = 0)
   runs as a Read.
 - **AC-24a** Given a `POST` to any other path with a JSON body containing a string
   `query`, then it is classified as today (Write).
+- **AC-24b** Given an env whose read paths list `/search` (or `/v1/query/*`), when the
+  agent POSTs to that path at access `guarded`, then it runs as a Read. A path with a
+  percent-escaped slash, dot segments or doubled slashes never matches a rule.
+- **AC-24c** Given a GraphQL path, a `GET` whose `query` parameter holds a mutation is a
+  Write; a `GET` with no `query` parameter is a plain GET.
 - **AC-25** Given the same with `mutation`, then it is a Write; with `subscription`,
   then `decision: "deny"`.
+- **AC-25a** Given a GraphQL path, a POST whose body is a JSON array (batch), has no
+  `query` string (a persisted-query hash), or holds a document Teapot can't parse, is
+  a Write.
 - **AC-26** Given a GraphQL body with several operations and an `operationName`, then
   the effect is that of the named operation; with several operations and no
   `operationName`, then Write.
 - **AC-27** Given a service with `oauth2_cc` auth, when the first call runs, then
   Teapot posts `grant_type=client_credentials` with the client id and secret to
   the token URL, caches the token write-only, and sends it as a bearer.
+- **AC-27a** Given an agent `call` passing an injection of mode `oauth2_cc` or `sigv4`,
+  then it is refused before anything is sent, with a message containing
+  `set up by the user`.
 - **AC-28** Given a cached `oauth2_cc` token, when the API returns 401, then Teapot
   fetches a new token once and retries once; a second 401 is returned to the agent.
+- **AC-28a** Given a token request that fails (connection error, non-2xx, or no
+  `access_token`), then the call gets `decision: "deny"` with a message containing
+  `token request failed`, exactly one token request was made, and the client secret
+  appears nowhere in the result or the activity log.
 - **AC-29** Given `oauth2_cc` whose token-URL host is not on the env's allowlist, then
   no request is sent to it and a `host` need is recorded listing the client
   secret's name.
@@ -371,9 +386,27 @@ lasts 30 min, a pending approval lives `Config.Wait` + 2 s (2 min when Wait = 0)
 - **AC-31** Given `sigv4` auth, then the `Authorization` header equals the AWS
   Signature V4 test-suite expected value for the `get-vanilla` vector, and the
   secret access key never appears in the activity log or result.
+- **AC-31a** Given `sigv4` for service `s3`, then `X-Amz-Content-Sha256` is the hex
+  SHA-256 of the body and is a signed header; a session token is sent as
+  `X-Amz-Security-Token` and signed.
 - **AC-32** Given `mtls` auth, when the server requires a client certificate, then the
   vault's certificate is presented and the call succeeds; without it set, a
   `secret` need is recorded.
+- **AC-32a** Given an API env with a pinned certificate for its host, when the server
+  presents another certificate, then the result's message contains `certificate`
+  and `CHANGED`, and the server received no HTTP request.
+- **AC-32b** Given an API env with a private CA, when the server's certificate is signed
+  by that CA, then the call succeeds; without the CA it fails in the TLS handshake.
+- **AC-32c** Given an API env with `Via` naming a set-up SSH env, then the call is carried
+  through that SSH connection to the allowed host; the dialer refuses any host not on
+  the env's allowlist with `address not allowed`; `Via` without allowed hosts is
+  refused.
+- **AC-32d** Given **Test connection** on the API form, then exactly one GET is sent to the
+  base URL with the entered credentials, the result is `HTTP <status> <text>` without
+  the body, and nothing is saved.
+- **AC-32e** Given an injection naming `HTTP_CLIENT_CERT`, `HTTP_CLIENT_KEY` or
+  `AWS_SECRET_ACCESS_KEY` as a bearer, basic, header, query or form secret, then it is
+  refused as a login credential.
 
 ### SQL — `sql_query`
 
@@ -506,7 +539,7 @@ lasts 30 min, a pending approval lives `Config.Wait` + 2 s (2 min when Wait = 0)
 | **Another user's record** | Not applicable: Teapot is single-user and local. Between roles on one target: a call for user `app_ro` never uses `postgres`'s credentials; an unknown user opens setup (same as SSH). |
 | **Duplicate request** | An identical request already waiting returns the same `pending_id`; the window opens once (existing `recordPending`/`recordNeed` dedupe). |
 | **Timeout** | Approval/secret/setup wait → `ask` / `deny` / `setup` as today. Execution → AC-42 / AC-48. Token fetch → call fails with `token request failed`, no retry loop. |
-| **Dependency down** | Target or tunnel hop unreachable → `decision: "allow"`, message `connection failed: <masked error>`, no automatic retry, activity written. |
+| **Dependency down** | Target or tunnel hop unreachable → `decision: "allow"`, message `connection failed: <masked error>`, no automatic retry, activity written. HTTP transport errors are masked like output (a URL can carry a query-string secret). |
 | **Partial failure** | Output past the read cap → `truncated: true`, rest discarded. Tunnel up but target down → as dependency down. Multi-row result interrupted → rows read so far plus the error message. A Write that errors mid-way on SQL Server is not rolled back by Teapot (the statement's own transaction semantics apply). |
 | **Two requests at once** | Two identical asks → one pending (AC-6 dedupe). Concurrent token minting → one request (AC-30). Two writers to `store.json`/`vault.bin` → serialized by `flock` (AC-2). |
 
@@ -516,6 +549,7 @@ lasts 30 min, a pending approval lives `Config.Wait` + 2 s (2 min when Wait = 0)
 |---|---|---|
 | Passwords, keys, tokens, client secrets, certs' private keys | `vault.bin`, encrypted (XChaCha20 + Argon2id) | Never; names only. Masked as `[REDACTED]` wherever they reappear. |
 | Minted tokens (`oauth2_cc`, login flows) | Vault, write-only | Never. |
+| mTLS client key, AWS secret access key | Vault | Never; used only to sign or to present in the TLS handshake (reserved names). |
 | Pinned host keys / certificate fingerprints | `store.json` | Shown (public data). |
 | SQL `params` | Not stored | Activity stores the template (`{{secret.X}}`), literal non-secret params as given. |
 | Query results / command output | Activity log keeps the masked preview | Masked. **Not masked:** personal data that isn't a vault secret (see Accepted risks). |
@@ -593,6 +627,9 @@ Per *Responsibility boundary*, these behave the same with or without Teapot:
 - Timed-out Writes say `outcome unknown`; no added transactions.
 - HTTP `call` keeps its own gate in phase 1; `capture` stays SSH-only.
 - No feature flag.
+- HTTP (plan 5): mTLS is a trust setting that combines with any auth mode; `oauth2_cc`
+  and `sigv4` are set up by the human only; per-host pins and an optional private CA;
+  rules match plain paths only.
 
 ## Open questions
 
