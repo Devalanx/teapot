@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
 <title>Teapot</title>
 <style>
   :root { color-scheme: dark; }
@@ -13,7 +13,7 @@
     font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif;
   }
   .card { width: 340px; text-align: center; }
-  .logo { font-size: 40px; margin-bottom: 8px; }
+  .logo { width: 56px; height: 56px; margin-bottom: 8px; }
   h1 { font-size: 18px; margin: 0 0 4px; font-weight: 600; }
   p { margin: 0 0 22px; color: #9aa0ab; font-size: 13px; }
   input {
@@ -32,7 +32,7 @@
 </head>
 <body>
   <div class="card">
-    <div class="logo">🫖</div>
+    <img class="logo" src="icon.png" alt="">
     <h1>Unlock Teapot</h1>
     <p>Enter the vault passphrase to open the console.</p>
     <input id="pass" type="password" autofocus placeholder="Vault passphrase" />
