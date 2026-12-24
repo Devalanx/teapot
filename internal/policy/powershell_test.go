@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // AC-43
@@ -117,7 +118,8 @@ func FuzzClassifyPowerShell(f *testing.F) {
 				t.Fatalf("read with a delete word: %q", s)
 			}
 		}
-		if f := strings.Fields(n); len(f) == 0 || !psReadCmd(f[0], DefaultPSReadOnly) {
+		// The first command ends at a space or a pipe ("Get-0|Get-0" is two commands).
+		if f := strings.FieldsFunc(n, func(r rune) bool { return r == '|' || unicode.IsSpace(r) }); len(f) == 0 || !psReadCmd(f[0], DefaultPSReadOnly) {
 			t.Fatalf("read not starting with a read command: %q", s)
 		}
 	})
