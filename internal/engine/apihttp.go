@@ -1,20 +1,20 @@
 package engine
 
 import (
-	"github.com/elitesoft/teapot/internal/sigv4"
-	"time"
-	"encoding/base64"
 	"context"
-	"github.com/elitesoft/teapot/internal/policy"
 	"crypto/tls"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/elitesoft/teapot/internal/dbexec"
 	"github.com/elitesoft/teapot/internal/guard"
 	"github.com/elitesoft/teapot/internal/httpexec"
+	"github.com/elitesoft/teapot/internal/policy"
+	"github.com/elitesoft/teapot/internal/sigv4"
 	"github.com/elitesoft/teapot/internal/store"
 )
 
