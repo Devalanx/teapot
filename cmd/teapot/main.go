@@ -659,15 +659,21 @@ func cmdMCP(_ []string) error {
 	// server share ONE engine, so a secret the human adds is live for the next call.
 	var mu sync.Mutex
 	var ui *web.Server
-	var lastOpen time.Time
+	opened := map[string]time.Time{} // per request, so one request's retries don't re-open but a new one (an approval) always pops
 	e, err := openEngineWith(func(n engine.Need) {
 		mu.Lock()
 		defer mu.Unlock()
-		if ui == nil || time.Since(lastOpen) < 8*time.Second {
+		key := web.FocusFragment(n)
+		if ui == nil || time.Since(opened[key]) < 8*time.Second {
 			return
 		}
-		lastOpen = time.Now()
-		_ = web.OpenApp(ui.LaunchURL() + web.FocusFragment(n)) // open the app focused on the blocked item
+		for k, t := range opened {
+			if time.Since(t) > time.Minute {
+				delete(opened, k)
+			}
+		}
+		opened[key] = time.Now()
+		_ = web.OpenApp(ui.LaunchURL() + key) // open the app focused on the blocked item
 	}, time.Minute, srcUnattended) // the agent's call waits up to a minute for the human; after that it gets "setup"/"ask" and retries
 	if err != nil {
 		return err
@@ -702,15 +708,21 @@ func cmdUI(args []string) error {
 	}
 	var mu sync.Mutex
 	var ui *web.Server
-	var lastOpen time.Time
+	opened := map[string]time.Time{} // per request, so one request's retries don't re-open but a new one (an approval) always pops
 	e, err := openEngineWith(func(n engine.Need) {
 		mu.Lock()
 		defer mu.Unlock()
-		if ui == nil || time.Since(lastOpen) < 8*time.Second {
+		key := web.FocusFragment(n)
+		if ui == nil || time.Since(opened[key]) < 8*time.Second {
 			return
 		}
-		lastOpen = time.Now()
-		_ = web.OpenApp(ui.LaunchURL() + web.FocusFragment(n))
+		for k, t := range opened {
+			if time.Since(t) > time.Minute {
+				delete(opened, k)
+			}
+		}
+		opened[key] = time.Now()
+		_ = web.OpenApp(ui.LaunchURL() + key)
 	}, 0, src)
 	if err != nil {
 		return err

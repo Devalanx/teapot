@@ -126,19 +126,25 @@ func mcpProxy() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var mu sync.Mutex
-	var lastOpen time.Time
+	opened := map[string]time.Time{} // per request: a new one (an approval) always pops
 	go hardened.WatchEvents(ctx, cfg.EventsSocket(), 5*time.Second, func(ev hardened.Event) {
 		mu.Lock()
 		defer mu.Unlock()
-		if time.Since(lastOpen) < 8*time.Second {
+		key := web.FocusFor(ev.Kind, ev.Service, ev.Env, ev.Detail)
+		if time.Since(opened[key]) < 8*time.Second {
 			return
 		}
 		if !hardened.ConsoleServedByDaemon(cfg) {
 			fmt.Fprintf(os.Stderr, "teapot mcp: %s isn't served by the teapot user — not opening it\n", cfg.Console)
 			return
 		}
-		lastOpen = time.Now()
-		_ = web.OpenApp(cfg.ConsoleURL() + "#" + web.FocusFor(ev.Kind, ev.Service, ev.Env, ev.Detail))
+		for k, t := range opened {
+			if time.Since(t) > time.Minute {
+				delete(opened, k)
+			}
+		}
+		opened[key] = time.Now()
+		_ = web.OpenApp(cfg.ConsoleURL() + "#" + key)
 	})
 	fmt.Fprintln(os.Stderr, "teapot mcp: hardened mode — proxying to", cfg.Socket)
 	return hardened.Proxy(ctx, os.Stdin, os.Stdout, cfg.Socket)
