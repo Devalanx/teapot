@@ -52,7 +52,17 @@ func openElectron(url string) error {
 	cmd := exec.Command(bin, dir, "--url-stdin")
 	cmd.Env = AppEnv()
 	cmd.Stdin = strings.NewReader(url + "\n")
-	return cmd.Start()
+	return startReaped(cmd)
+}
+
+// startReaped starts a GUI process and waits for it in the background, so a
+// long-running Teapot doesn't collect a <defunct> entry per window it opens.
+func startReaped(cmd *exec.Cmd) error {
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // BundledApp finds the desktop app a package installed next to this binary:
@@ -114,13 +124,13 @@ func OpenApp(url string) error {
 	if runtime.GOOS == "linux" || runtime.GOOS == "windows" {
 		for _, b := range []string{"google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "brave-browser", "microsoft-edge", "vivaldi"} {
 			if p, err := exec.LookPath(b); err == nil {
-				return exec.Command(p, flags...).Start()
+				return startReaped(exec.Command(p, flags...))
 			}
 		}
 	}
 	if runtime.GOOS == "darwin" {
 		for _, b := range []string{"Google Chrome", "Chromium", "Brave Browser"} {
-			if err := exec.Command("open", "-na", b, "--args", "--app="+url, "--user-data-dir="+profile).Start(); err == nil {
+			if err := startReaped(exec.Command("open", "-na", b, "--args", "--app="+url, "--user-data-dir="+profile)); err == nil {
 				return nil
 			}
 		}
@@ -158,5 +168,5 @@ func OpenBrowser(url string) error {
 		cmd = "xdg-open"
 	}
 	args = append(args, url)
-	return exec.Command(cmd, args...).Start()
+	return startReaped(exec.Command(cmd, args...))
 }

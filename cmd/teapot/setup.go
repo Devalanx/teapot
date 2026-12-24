@@ -103,7 +103,21 @@ func stablePath(exe string) string {
 }
 
 // writeDesktopEntry puts Teapot in the Linux app menu (freedesktop .desktop file).
-func writeDesktopEntry(home, bin, icon string) error {
+// The icon is copied into the user's icon theme and named, not referenced by path:
+// a package's own folder (brew's Cellar/teapot/<version>) goes away on upgrade.
+func writeDesktopEntry(home, bin, iconSrc string) error {
+	b, err := os.ReadFile(iconSrc)
+	if err != nil {
+		return err
+	}
+	ip := filepath.Join(home, ".local", "share", "icons", "hicolor", "512x512", "apps", "teapot.png")
+	if err := os.MkdirAll(filepath.Dir(ip), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(ip, b, 0o644); err != nil {
+		return err
+	}
+	icon := "teapot"
 	p := filepath.Join(home, ".local", "share", "applications", "teapot.desktop")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		return err

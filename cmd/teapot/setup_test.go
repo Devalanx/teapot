@@ -59,3 +59,21 @@ func TestStablePathPrefersLinkOnPath(t *testing.T) {
 		t.Fatalf("no teapot on PATH: stablePath = %q, want %q", got, real)
 	}
 }
+
+// The menu entry must not point into a package's versioned folder.
+func TestDesktopEntryUsesThemeIcon(t *testing.T) {
+	home, src := t.TempDir(), filepath.Join(t.TempDir(), "icon.png")
+	if err := os.WriteFile(src, []byte("png"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeDesktopEntry(home, "/usr/bin/teapot", src); err != nil {
+		t.Fatal(err)
+	}
+	e, _ := os.ReadFile(filepath.Join(home, ".local/share/applications/teapot.desktop"))
+	if !strings.Contains(string(e), "\nIcon=teapot\n") {
+		t.Fatalf("entry:\n%s", e)
+	}
+	if b, err := os.ReadFile(filepath.Join(home, ".local/share/icons/hicolor/512x512/apps/teapot.png")); err != nil || string(b) != "png" {
+		t.Fatalf("icon not copied: %v", err)
+	}
+}
