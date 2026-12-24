@@ -163,6 +163,8 @@ func (s *Server) routes() {
 		_, _ = w.Write(iconPNG)
 	})
 	s.mux.HandleFunc("GET /api/state", s.guard(s.handleState))
+	s.mux.HandleFunc("GET /api/prefs", s.guard(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, s.eng.UIPrefs()) }))
+	s.mux.HandleFunc("POST /api/pref", s.guard(s.handlePref))
 	s.mux.HandleFunc("GET /api/activity", s.guard(s.handleActivity))
 	s.mux.HandleFunc("POST /api/secret", s.guard(s.handleSecret))
 	s.mux.HandleFunc("POST /api/allow", s.guard(s.handleAllow))

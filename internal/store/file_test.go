@@ -77,3 +77,28 @@ func TestOpenFileKeepsRollbackBackup(t *testing.T) {
 		t.Fatal("no backup without a store")
 	}
 }
+
+func TestUIPrefsSurviveReopen(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "store.json")
+	f, err := OpenFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetUIPref("theme", "light"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetUIPref("cur", "web"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetUIPref("cur", ""); err != nil { // empty removes
+		t.Fatal(err)
+	}
+	g, err := OpenFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := g.UIPrefs()
+	if got["theme"] != "light" || len(got) != 1 {
+		t.Fatalf("prefs after reopen = %v", got)
+	}
+}

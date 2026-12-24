@@ -24,6 +24,7 @@ type snapshot struct {
 	Approvals  []ApprovalRecord    `json:"approvals,omitempty"`
 	ApprovalID int64               `json:"approval_next_id,omitempty"`
 	GlobalEnvs []GlobalEnv         `json:"environments,omitempty"`
+	UIPrefs    map[string]string   `json:"ui_prefs,omitempty"`
 }
 
 func (m *Memory) snapshot() snapshot {
@@ -41,7 +42,11 @@ func (m *Memory) snapshot() snapshot {
 	for k, v := range m.alwaysOK {
 		ok[k] = v
 	}
-	return snapshot{Services: svc, Acts: append([]Activity(nil), m.acts...), NextID: m.nextID, DisabledSc: ds, AlwaysOK: ok, GlobalEnvs: m.globalEnvs,
+	ui := make(map[string]string, len(m.uiPrefs))
+	for k, v := range m.uiPrefs {
+		ui[k] = v
+	}
+	return snapshot{UIPrefs: ui, Services: svc, Acts: append([]Activity(nil), m.acts...), NextID: m.nextID, DisabledSc: ds, AlwaysOK: ok, GlobalEnvs: m.globalEnvs,
 		Approvals: append([]ApprovalRecord(nil), m.approvals...), ApprovalID: m.approvalID}
 }
 
@@ -65,6 +70,7 @@ func (m *Memory) restore(s snapshot) {
 		m.alwaysOK = s.AlwaysOK
 	}
 	m.globalEnvs = s.GlobalEnvs
+	m.uiPrefs = s.UIPrefs
 	m.approvals, m.approvalID = s.Approvals, s.ApprovalID
 }
 
@@ -225,6 +231,9 @@ func (f *File) SetServiceEnvironment(service, environment string) error {
 }
 func (f *File) MoveAlwaysApproved(service, oldEnv, newEnv string) error {
 	return f.mutate(func() error { return f.Memory.MoveAlwaysApproved(service, oldEnv, newEnv) })
+}
+func (f *File) SetUIPref(key, value string) error {
+	return f.mutate(func() error { return f.Memory.SetUIPref(key, value) })
 }
 func (f *File) SetGlobalEnvs(envs []GlobalEnv) error {
 	return f.mutate(func() error { return f.Memory.SetGlobalEnvs(envs) })

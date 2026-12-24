@@ -24,6 +24,9 @@ type Store interface {
 	// Global environments (names) shared by all services.
 	GlobalEnvs() []GlobalEnv
 	SetGlobalEnvs(envs []GlobalEnv) error
+	// UI preferences the console remembers across reloads (theme, selection…).
+	UIPrefs() map[string]string
+	SetUIPref(key, value string) error
 	// MoveAlwaysApproved re-keys persisted approvals when an env is renamed.
 	MoveAlwaysApproved(service, oldEnv, newEnv string) error
 	GetEnv(service, env string) (Env, bool)
@@ -70,7 +73,8 @@ type Memory struct {
 	approvals  []ApprovalRecord
 	approvalID int64
 	globalEnvs []GlobalEnv // nil = DefaultGlobalEnvs
-	refresh    func()      // File: reload from disk if another process changed it
+	uiPrefs    map[string]string
+	refresh    func() // File: reload from disk if another process changed it
 }
 
 // sync runs before every read so a File-backed store sees other processes' writes.
@@ -287,6 +291,39 @@ func (m *Memory) GlobalEnvs() []GlobalEnv {
 		}
 	}
 	return out
+}
+
+func (m *Memory) UIPrefs() map[string]string {
+	m.sync()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make(map[string]string, len(m.uiPrefs))
+	for k, v := range m.uiPrefs {
+		out[k] = v
+	}
+	return out
+}
+
+// SetUIPref stores one console preference; an empty value removes it.
+// ponytail: capped at 100 keys of 4 KB, plenty for view state.
+func (m *Memory) SetUIPref(key, value string) error {
+	if key == "" || len(key) > 64 || len(value) > 4096 {
+		return fmt.Errorf("bad preference")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if value == "" {
+		delete(m.uiPrefs, key)
+		return nil
+	}
+	if m.uiPrefs == nil {
+		m.uiPrefs = map[string]string{}
+	}
+	if _, ok := m.uiPrefs[key]; !ok && len(m.uiPrefs) >= 100 {
+		return fmt.Errorf("too many preferences")
+	}
+	m.uiPrefs[key] = value
+	return nil
 }
 
 func (m *Memory) SetGlobalEnvs(envs []GlobalEnv) error {

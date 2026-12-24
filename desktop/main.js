@@ -153,11 +153,33 @@ function lockNavigation(w) {
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 }
 
+// The main window's size, position and maximized state, kept across launches.
+const boundsFile = () => path.join(app.getPath('userData'), 'window.json')
+function savedBounds() {
+  try {
+    const b = JSON.parse(fs.readFileSync(boundsFile(), 'utf8'))
+    const area = screen.getDisplayMatching(b).workArea // still on a connected screen?
+    if (b.width >= 400 && b.height >= 300 && b.x < area.x + area.width && b.y < area.y + area.height) return b
+  } catch { /* first run */ }
+  return { width: 1100, height: 760 }
+}
+function keepBounds(w) {
+  let t = null
+  const save = () => { clearTimeout(t); t = setTimeout(() => {
+    if (w.isDestroyed() || w.isMinimized()) return
+    const b = { ...(w.isMaximized() ? (savedBounds()) : w.getBounds()), maximized: w.isMaximized() }
+    try { fs.writeFileSync(boundsFile(), JSON.stringify(b)) } catch { /* not fatal */ }
+  }, 400) }
+  for (const ev of ['resize', 'move', 'maximize', 'unmaximize']) w.on(ev, save)
+}
+
 function createWindow(show = true) {
+  const b = savedBounds()
   win = new BrowserWindow({
     show,
-    width: 1100,
-    height: 760,
+    width: b.width,
+    height: b.height,
+    ...(b.x !== undefined ? { x: b.x, y: b.y } : {}),
     title: 'Teapot',
     icon: path.join(__dirname, 'icon.png'),
     backgroundColor: '#0f1115',
@@ -168,6 +190,8 @@ function createWindow(show = true) {
     },
   })
   win.setMenuBarVisibility(false)
+  if (b.maximized) win.maximize()
+  keepBounds(win)
   win.on('focus', () => win.flashFrame(false))
   lockNavigation(win)
   win.loadFile('unlock.html')

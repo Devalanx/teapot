@@ -1310,3 +1310,10 @@ func (e *Engine) logged(r CallRequest, host string, res *CallResult, success boo
 	e.auditRec("call", r.Service, r.Env, audit.Agent, res.Decision, r.Method+" "+r.URL)
 	return res
 }
+
+// UIPrefs and SetUIPref keep the console's view state (theme, selection, filters)
+// in the store, so it survives reloads and the console's changing port.
+func (e *Engine) UIPrefs() map[string]string { return e.store.UIPrefs() }
+func (e *Engine) SetUIPref(key, value string) error {
+	return e.store.SetUIPref(key, value)
+}

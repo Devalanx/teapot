@@ -491,3 +491,15 @@ func ok(w http.ResponseWriter) { _ = json.NewEncoder(w).Encode(map[string]string
 func httpErr(w http.ResponseWriter, err error) {
 	http.Error(w, err.Error(), http.StatusBadRequest)
 }
+
+func (s *Server) handlePref(w http.ResponseWriter, r *http.Request) {
+	var b struct{ Key, Value string }
+	if !decode(w, r, &b) {
+		return
+	}
+	if err := s.eng.SetUIPref(b.Key, b.Value); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, map[string]bool{"ok": true})
+}

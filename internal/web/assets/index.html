@@ -145,7 +145,7 @@
 </header>
 <div class="wrap">
   <div class="rail">
-    <div class="railtop"><input id="q" type="search" placeholder="Search…" oninput="renderRail()" aria-label="Search services"><button class="go newbtn" onclick="newMenu(event)">+ New</button></div>
+    <div class="railtop"><input id="q" type="search" placeholder="Search…" oninput="renderRail();setPref('q',this.value)" aria-label="Search services"><button class="go newbtn" onclick="newMenu(event)">+ New</button></div>
     <div id="newmenu" class="menu" style="display:none">
       <div class="mi" onclick="newSSH()"><b>SSH server</b><span class="mut">log in to a machine — commands, files</span></div>
       <div class="mi" onclick="newSQL()"><b>Database</b><span class="mut">Postgres, MySQL or SQL Server — queries</span></div>
@@ -190,7 +190,7 @@ paintThemeIcon();
 document.getElementById('theme').onclick=function(){
   const d=document.documentElement.getAttribute('data-theme')==='dark';
   document.documentElement.setAttribute('data-theme', d?'light':'dark');
-  localStorage.setItem('teapot-theme', d?'light':'dark');
+  setPref('theme', d?'light':'dark');
   paintThemeIcon();
 };
 
@@ -243,13 +243,31 @@ function num(n){ return Number(n)||0; }
 function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.style.display='block'; clearTimeout(t._h); t._h=setTimeout(()=>t.style.display='none',2400); }
 function svc(name){ return STATE.services.find(s=>s.name===name); }
 
+// View state (theme, selected server, tab, search, collapsed groups, filters) lives
+// in Teapot's store, not localStorage: the console's port — and so its origin and
+// localStorage — changes every launch. The popup only reads it, never writes.
+let PREFS=null; const prefTimers={};
+function pref(k){ return (PREFS||{})[k]||''; }
+function setPref(k,v){ v=v==null?'':String(v); if(!PREFS) PREFS={}; if(PREFS[k]===v) return; PREFS[k]=v;
+  if(k==='theme') try{ localStorage.setItem('teapot-theme',v); }catch(e){}
+  if(POPUP) return;
+  clearTimeout(prefTimers[k]); prefTimers[k]=setTimeout(()=>api('POST','/api/pref',{key:k,value:v}).catch(()=>{}),300); }
+function savePrefView(){ if(CUR) setPref('cur',CUR); setPref('tab',TABNAME); }
+async function loadPrefs(){
+  try{ PREFS=await api('GET','/api/prefs')||{}; }catch(e){ PREFS={}; return; }
+  const t=pref('theme'); if(t && !/(?:^|&)theme=/.test(location.hash)){ document.documentElement.setAttribute('data-theme',t); paintThemeIcon(); try{ localStorage.setItem('teapot-theme',t); }catch(e){} }
+  if(!FOCUS){ if(pref('tab')) TABNAME=pref('tab'); if(pref('cur')) CUR=pref('cur'); }
+  const q=document.getElementById('q'); if(q && !q.value) q.value=pref('q');
+  APF.d=pref('apd'); APF.q=pref('apq');
+}
 async function load(){
   if(HARDENED && !TOKEN){ showLogin(); return; }
+  if(!PREFS) await loadPrefs();
   try{ STATE = await api('GET','/api/state'); }catch(e){
     if(HARDENED && /bad token/.test(e.message)){ TOKEN=''; try{ sessionStorage.removeItem('tp-token'); }catch(_){} showLogin(); return; }
     document.getElementById('status').textContent='error: '+e.message; return; }
   document.getElementById('status').textContent = STATE.services.length+' services';
-  if(!CUR && STATE.services.length) CUR = (FOCUS && svc(FOCUS.service)) ? FOCUS.service : STATE.services[0].name;
+  if((!CUR || !svc(CUR)) && STATE.services.length) CUR = (FOCUS && svc(FOCUS.service)) ? FOCUS.service : STATE.services[0].name;
   const ap = STATE.pendings.length; document.getElementById('apcount').innerHTML = ap?`<span class="pill pa">${ap}</span>`:'';
   setEnvs(); renderRail(); renderLock(); renderBanner(); renderHead(); renderTab(); tickTTL(); renderStops(); notifyNew(); popupSync();
 }
@@ -314,8 +332,8 @@ const KINDS=[
   {k:'new', label:'Not set up', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 3"><circle cx="12" cy="12" r="9"/></svg>'},
 ];
 const CHEV='<svg class="chev" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
-function closedGroups(){ try{ return JSON.parse(localStorage.getItem('teapot.closed')||'[]'); }catch(e){ return []; } }
-function toggleGroup(k){ let c=closedGroups(); c=c.includes(k)?c.filter(x=>x!==k):[...c,k]; try{ localStorage.setItem('teapot.closed',JSON.stringify(c)); }catch(e){} renderRail(); }
+function closedGroups(){ try{ return JSON.parse(pref('closed')||'[]'); }catch(e){ return []; } }
+function toggleGroup(k){ let c=closedGroups(); c=c.includes(k)?c.filter(x=>x!==k):[...c,k]; setPref('closed',JSON.stringify(c)); renderRail(); }
 function svcMatches(s,q){ if(!q) return true; q=q.toLowerCase();
   return [s.name,s.detail,s.environment,...s.envs.map(e=>e.ssh||''),...s.envs.map(e=>e.db?e.db.addr+' '+e.db.user:''),...s.envs.map(e=>e.winrm?e.winrm.addr+' '+e.winrm.user:''),...s.envs.flatMap(e=>e.hosts||[])].some(x=>(x||'').toLowerCase().includes(q)); }
 function renderRail(){
@@ -328,7 +346,7 @@ function renderRail(){
 }
 async function addService(){ const i=document.getElementById('newsvc'); const n=(i.value||'').trim(); if(!n)return; try{ await api('POST','/api/service',{name:n}); }catch(e){ toast(e.message); return; } CUR=n; toast('created '+n); load(); }
 async function delService(n){ if(!confirm('Delete service "'+n+'" and all its stored secrets?'))return; try{ await api('POST','/api/service-delete',{name:n}); }catch(e){ toast(e.message); return; } if(CUR===n) CUR=null; toast(n+' deleted'); load(); }
-function pick(n){ CUR=n; setEnvs(); renderRail(); renderHead(); renderTab(); }
+function pick(n){ CUR=n; savePrefView(); setEnvs(); renderRail(); renderHead(); renderTab(); }
 function renderHead(){
   const s = svc(CUR); if(!s){ document.getElementById('svchead').textContent=''; return; }
   const a = s.auth ? `auth: ${esc(s.auth.mode)}${s.auth.key?' '+esc(s.auth.key):''} → ${esc(s.auth.secret)} · applied automatically` : 'no default auth set';
@@ -888,7 +906,7 @@ function renderTab(){
   if(TABNAME==='activity') renderActivity();
   if(TABNAME==='approvals') renderApprovals();
 }
-function tab(n){ TABNAME=n; document.querySelectorAll('.tb').forEach(b=>b.classList.toggle('on',b.dataset.t===n)); renderTab(); }
+function tab(n){ TABNAME=n; setPref('tab',n); document.querySelectorAll('.tb').forEach(b=>b.classList.toggle('on',b.dataset.t===n)); renderTab(); }
 
 const EYE='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
 const EYEOFF='<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18M10.6 10.7a3 3 0 0 0 4.2 4.2M9.9 5.1A9.8 9.8 0 0 1 12 5c6.5 0 10 7 10 7a16 16 0 0 1-3 3.6M6 6.5A16 16 0 0 0 2 12s3.5 7 10 7a9.6 9.6 0 0 0 3.5-.6"/></svg>';
@@ -1070,9 +1088,10 @@ function renderApprovals(){
   const el=document.getElementById('p-approvals');
   if(!el.querySelector('#ap-hist')) el.innerHTML=`<div id="ap-pend"></div>
     <div class="card"><div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px"><b style="margin-right:auto">History</b>
-      <select id="ap-d" onchange="APF.d=this.value;drawApHist()"><option value="">All decisions</option><option value="active">Always — active</option><option value="always">Always</option><option value="session">This session</option><option value="duration">Timed</option><option value="once">Once</option><option value="plan">Plan</option><option value="denied">Denied</option><option value="disabled">Disabled</option></select>
-      <input id="ap-q" placeholder="Search commands — psql, redis-cli, mysql…" style="min-width:260px" oninput="APF.q=this.value;drawApHist()"></div>
+      <select id="ap-d" onchange="APF.d=this.value;setPref('apd',this.value);drawApHist()"><option value="">All decisions</option><option value="active">Always — active</option><option value="always">Always</option><option value="session">This session</option><option value="duration">Timed</option><option value="once">Once</option><option value="plan">Plan</option><option value="denied">Denied</option><option value="disabled">Disabled</option></select>
+      <input id="ap-q" placeholder="Search commands — psql, redis-cli, mysql…" style="min-width:260px" oninput="APF.q=this.value;setPref('apq',this.value);drawApHist()"></div>
       <div id="ap-hist" class="tscroll tall"></div></div>`;
+  { const d=document.getElementById('ap-d'), q=document.getElementById('ap-q'); if(d && !d._init){ d._init=1; d.value=APF.d; q.value=APF.q; } }
   const pend=STATE.pendings.filter(p=>p.service===CUR), pe=document.getElementById('ap-pend');
   const psig=JSON.stringify(pend); if(pe._sig!==psig){ pe._sig=psig;
   pe.innerHTML=pend.length?pend.map(p=>p.kind==='plan'?`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent's plan: ${num((p.steps||[]).length)} steps <span class="mut">— ${esc(p.service)} / ${esc(p.env)}</span> <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></div>
