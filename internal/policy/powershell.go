@@ -79,7 +79,7 @@ func ClassifyPowerShell(script string, readOnly []string) (Effect, error) {
 }
 
 // PSHasDeleteWord reports whether text names a delete command anywhere, quoted
-// text included. Also run over stdin: a script can run its stdin.
+// text included.
 func PSHasDeleteWord(text string) bool {
 	for _, w := range psWord.FindAllString(strings.ToLower(psNorm.Replace(text)), -1) {
 		if psDeleteWord(strings.TrimLeft(w, "-")) {

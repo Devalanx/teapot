@@ -161,8 +161,8 @@ func TestWinRMGuardedWriteAsks(t *testing.T) {
 // AC-46a: stdin a script doesn't read reaches the runner exactly, unclassified as code.
 func TestWinRMStdinIsNotClassified(t *testing.T) {
 	e, f := winrmEngine(t, "guarded")
-	r := winrmRun(t, e, WinRMRequest{Script: "Get-Date", Stdin: "hello world"})
-	if r.Decision != "allow" || f.n() != 1 || f.calls[0].R.Stdin != "hello world" || f.calls[0].R.Script != "Get-Date" {
+	r := winrmRun(t, e, WinRMRequest{Script: "Get-Date", Stdin: "Remove-Item -Recurse C:\\x"})
+	if r.Decision != "allow" || f.n() != 1 || f.calls[0].R.Stdin != "Remove-Item -Recurse C:\\x" || f.calls[0].R.Script != "Get-Date" {
 		t.Fatalf("%+v", r)
 	}
 }
@@ -183,7 +183,7 @@ func TestWinRMStdinClassified(t *testing.T) {
 		{`& ([scriptblock]::Create($TeapotStdin))`, `Get-Date`, policy.Delete, true},
 		{`$TeapotStdin | powershell -`, `Get-Date`, policy.Delete, true},
 		{`$TeapotStdin | cmd`, `dir`, policy.Delete, true},
-		{`Get-Date`, `Remove-Item -Recurse C:\data`, policy.Delete, false},
+		{`Get-Date`, `Remove-Item -Recurse C:\data`, policy.Read, false}, // data the script never runs
 		{`Get-Date`, `C:\Windows\Panther\unattend.xml`, policy.Read, true},
 		{`Get-Date`, `plain data`, policy.Read, false},
 		{`Get-Content $TeapotStdin`, ``, policy.Read, false},

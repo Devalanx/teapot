@@ -67,7 +67,7 @@ func (winrmConnector) Classify(ep Endpoint, req ConnRequest) (Classification, er
 	//   - a script that reads $TeapotStdin at all is at least a Write and touches
 	//     credentials (stdin may pick the path it reads), so it asks below Full.
 	if req.Stdin != "" {
-		if policy.PSRunsStdin(req.Text) || policy.PSHasDeleteWord(req.Stdin) {
+		if policy.PSRunsStdin(req.Text) { // stdin the script never runs is just data, whatever it says
 			eff = policy.Delete
 		}
 		if policy.PSUsesStdin(req.Text) {
