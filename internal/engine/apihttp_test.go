@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"github.com/elitesoft/teapot/internal/sigv4"
 	"sync"
 	"fmt"
 	"encoding/hex"
@@ -552,4 +553,41 @@ func TestRunActivityKeepsUserOnlyAuth(t *testing.T) {
 	if err != nil || again.Status != 200 {
 		t.Fatalf("%+v %v", again, err)
 	}
+}
+
+// AC-31: the request is signed with the vault's keys as sent; the secret key is
+// never in the result or the activity log. A missing key opens a need.
+func TestAPISigV4(t *testing.T) {
+	const secretKey = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY"
+	var got http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Clone()
+		w.Write([]byte("echo " + secretKey))
+	}))
+	defer srv.Close()
+	now := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	e := newEngine(t)
+	e.now = func() time.Time { return now }
+	auth := &store.Injection{Mode: "sigv4", Secret: AWSSecretKeyName, Region: "us-east-1", AWSService: "execute-api"}
+	apiEnv(t, e, "aws", "prod", []string{"127.0.0.1"}, policy.Open, auth, nil)
+	_ = e.SetSecret("aws", "prod", AWSSecretKeyName, secretKey)
+	req := CallRequest{Service: "aws", Env: "prod", URL: srv.URL + "/x?b=2&a=1", Headers: map[string]string{"X-Amz-Meta-Note": "hi"}}
+	if r := apiCall(t, e, req); r.Decision != "setup" || !strings.Contains(r.Message, AWSAccessKeyName) {
+		t.Fatalf("a missing access key id must open a need: %+v", r)
+	}
+	_ = e.SetSecret("aws", "prod", AWSAccessKeyName, "AKIDEXAMPLE")
+	r := apiCall(t, e, req)
+	if r.Status != 200 {
+		t.Fatalf("%+v", r)
+	}
+	want, err := sigv4.Sign(sigv4.Request{Method: "GET", URL: req.URL, Headers: req.Headers},
+		sigv4.Credentials{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: secretKey}, "us-east-1", "execute-api", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Get("Authorization") != want["Authorization"] || got.Get("X-Amz-Date") != want["X-Amz-Date"] ||
+		!strings.Contains(want["Authorization"], "SignedHeaders=host;x-amz-date;x-amz-meta-note,") {
+		t.Fatalf("got %q want %q", got.Get("Authorization"), want["Authorization"])
+	}
+	noLeak(t, e, r, secretKey)
 }

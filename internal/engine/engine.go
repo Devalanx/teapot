@@ -889,6 +889,11 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 		if err := e.inject(&out, r.Service, r.Env, r.Injections); err != nil {
 			return nil, err
 		}
+		if aws, ok := findMode(r.Injections, "sigv4"); ok {
+			if err := signAWS(&out, aws, get, e.now()); err != nil {
+				return nil, err
+			}
+		}
 		return e.exec.Do(ctx, out)
 	}
 
