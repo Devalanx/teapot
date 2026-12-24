@@ -204,3 +204,34 @@ func TestSQLQueryTool(t *testing.T) {
 		t.Fatalf("list_services: %s", b)
 	}
 }
+
+// winrm_exec is listed, refuses a secret in the script, and list_services shows Windows logins.
+func TestWinRMExecTool(t *testing.T) {
+	eng := testEngine(t)
+	if err := eng.SetupWinRM(engine.WinRMSetup{Service: "win", Host: "win.test", User: `CORP\admin`, Password: "pw-123456",
+		CertPin: strings.Repeat("ab", 32)}); err != nil {
+		t.Fatal(err)
+	}
+	cs, ctx := connect(t, eng)
+	tools, _ := cs.ListTools(ctx, nil)
+	var found bool
+	for _, tl := range tools.Tools {
+		found = found || tl.Name == "winrm_exec"
+	}
+	if !found {
+		t.Fatal("winrm_exec not listed")
+	}
+	res, err := cs.CallTool(ctx, &msdk.CallToolParams{Name: "winrm_exec", Arguments: map[string]any{"service": "win", "script": "Write-Output '{{secret.A}}'"}})
+	if err == nil && !res.IsError {
+		t.Fatal("a secret in the script must be refused")
+	}
+	ls, err := cs.CallTool(ctx, &msdk.CallToolParams{Name: "list_services"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(ls.StructuredContent)
+	if !strings.Contains(string(b), `"winrm":"https://win.test:5986"`) || !strings.Contains(string(b), `"kind":"winrm"`) ||
+		!strings.Contains(string(b), `"user":"CORP\\admin"`) || strings.Contains(string(b), "pw-123456") {
+		t.Fatalf("list_services: %s", b)
+	}
+}
