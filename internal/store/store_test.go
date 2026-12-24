@@ -195,4 +195,45 @@ func TestUpsertEnvOneKind(t *testing.T) {
 	if again, _ = m.GetEnv("x", "e"); again.DB.Via.Env != "o" {
 		t.Fatal("GetService shares the endpoint")
 	}
+	for _, bad := range []Env{
+		{Name: "e2", SSH: &SSHEndpoint{Addr: "h", User: "u"}, WinRM: &WinRMEndpoint{Addr: "h:5986", User: "u"}},
+		{Name: "e3", DB: &DBEndpoint{Engine: "postgres", Addr: "h:5432", User: "u"}, WinRM: &WinRMEndpoint{Addr: "h:5986", User: "u"}},
+	} {
+		if err := m.UpsertEnv("x", bad); err == nil || !strings.Contains(err.Error(), "SSH, WinRM or database") {
+			t.Fatalf("two kinds must be refused: %v", err)
+		}
+	}
+	w := &WinRMEndpoint{Addr: "h:5986", User: "u", ReadOnly: []string{}, Via: &ViaRef{Service: "b", Env: "o"}}
+	if err := m.UpsertEnv("x", Env{Name: "w", WinRM: w}); err != nil {
+		t.Fatal(err)
+	}
+	w.Via.Env = "changed"
+	gw, _ := m.GetEnv("x", "w")
+	gw.WinRM.Via.Env = "changed too"
+	if again, _ := m.GetEnv("x", "w"); again.WinRM.Via.Env != "o" {
+		t.Fatalf("store shares the WinRM endpoint: %+v", again.WinRM)
+	}
+	s, _ = m.GetService("x")
+	s.Envs["w"].WinRM.Via.Env = "via clone"
+	if again, _ := m.GetEnv("x", "w"); again.WinRM.Via.Env != "o" {
+		t.Fatal("GetService shares the WinRM endpoint")
+	}
+}
+
+// AC-49: old JSON loads; a WinRM endpoint round-trips.
+func TestEnvWinRMJSON(t *testing.T) {
+	var old Env
+	if err := json.Unmarshal([]byte(`{"name":"prod","hosts":[]}`), &old); err != nil || old.WinRM != nil {
+		t.Fatalf("old env: %+v %v", old, err)
+	}
+	in := Env{Name: "admin", Hosts: []string{}, WinRM: &WinRMEndpoint{Addr: "win:5986", User: `CORP\admin`, CertPin: "ab",
+		ReadOnly: []string{"Show-Report"}, Via: &ViaRef{Service: "bastion", Env: "ops"}}}
+	b, _ := json.Marshal(in)
+	var out Env
+	if err := json.Unmarshal(b, &out); err != nil || out.WinRM == nil || out.WinRM.User != `CORP\admin` || *out.WinRM.Via != *in.WinRM.Via {
+		t.Fatalf("round trip: %s → %+v", b, out.WinRM)
+	}
+	if !out.HasEndpoint() || old.HasEndpoint() {
+		t.Fatal("HasEndpoint")
+	}
 }
