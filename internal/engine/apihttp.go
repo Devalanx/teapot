@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"github.com/elitesoft/teapot/internal/sigv4"
 	"time"
 	"encoding/base64"
 	"context"
@@ -271,4 +272,23 @@ func (e *Engine) fetchClientToken(ctx context.Context, service, env string, en s
 		return "", time.Time{}, errors.New("no access_token in the token endpoint's answer")
 	}
 	return tok, exp, nil
+}
+
+// signAWS signs out as it will be sent (decision 9): the last step before sending.
+func signAWS(out *httpexec.Request, in store.Injection, get func(string) (string, bool), now time.Time) error {
+	id, ok1 := get(AWSAccessKeyName)
+	sk, ok2 := get(AWSSecretKeyName)
+	if !ok1 || !ok2 {
+		return fmt.Errorf("%s and %s must both be set", AWSAccessKeyName, AWSSecretKeyName)
+	}
+	st, _ := get(AWSSessionName)
+	h, err := sigv4.Sign(sigv4.Request{Method: out.Method, URL: out.URL, Headers: out.Headers, Body: out.Body},
+		sigv4.Credentials{AccessKeyID: id, SecretAccessKey: sk, SessionToken: st}, in.Region, in.AWSService, now)
+	if err != nil {
+		return err
+	}
+	for k, v := range h {
+		out.Headers[k] = v
+	}
+	return nil
 }
