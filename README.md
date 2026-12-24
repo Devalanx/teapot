@@ -356,4 +356,4 @@ server and fuzz tests for masking and command classification).
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+AGPL-3.0 — see [`LICENSE`](LICENSE). Copyright © 2026 Elitesoft. For a commercial license without the AGPL terms, contact Elitesoft.

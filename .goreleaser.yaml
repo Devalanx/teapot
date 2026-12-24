@@ -35,7 +35,7 @@ brews:
   - name: teapot
     homepage: https://github.com/Devalanx/teapot
     description: Local credential broker for AI agents — holds secrets, runs SSH/SQL/WinRM/HTTP for them
-    license: MIT
+    license: AGPL-3.0-only
     directory: Formula
     repository:
       owner: Devalanx
@@ -58,7 +58,7 @@ winget:
     package_identifier: Devalanx.Teapot
     short_description: Local credential broker for AI agents
     description: Holds secrets and runs SSH, SQL, WinRM and HTTP calls for AI agents, so they never see a secret.
-    license: MIT
+    license: AGPL-3.0-only
     homepage: https://github.com/Devalanx/teapot
     publisher_url: https://github.com/Devalanx
     release_notes_url: https://github.com/Devalanx/teapot/releases/tag/{{ .Tag }}
@@ -83,5 +83,5 @@ nfpms:
     homepage: https://github.com/Devalanx/teapot
     maintainer: Devalanx <devalanx@users.noreply.github.com>
     description: Local credential broker for AI agents
-    license: MIT
+    license: AGPL-3.0-only
     formats: [deb, rpm]
