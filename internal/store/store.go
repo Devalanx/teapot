@@ -140,8 +140,14 @@ func (m *Memory) ListServices() []*Service {
 }
 
 func (m *Memory) UpsertEnv(service string, env Env) error {
-	if env.SSH != nil && env.DB != nil {
-		return fmt.Errorf("environment %q: an environment holds one kind of endpoint (SSH or database), not both", env.Name)
+	kinds := 0
+	for _, set := range []bool{env.SSH != nil, env.DB != nil, env.WinRM != nil} {
+		if set {
+			kinds++
+		}
+	}
+	if kinds > 1 {
+		return fmt.Errorf("environment %q: an environment holds one kind of endpoint (SSH, WinRM or database), not two", env.Name)
 	}
 	if err := CheckName("environment", env.Name); err != nil {
 		return err
@@ -164,7 +170,7 @@ func (m *Memory) UpsertEnv(service string, env Env) error {
 	if env.Hosts == nil {
 		env.Hosts = []string{}
 	}
-	env.SSH, env.DB = copySSH(env.SSH), copyDB(env.DB) // the caller keeps its own copy
+	env.SSH, env.DB, env.WinRM = copySSH(env.SSH), copyDB(env.DB), copyWinRM(env.WinRM) // the caller keeps its own copy
 	s.Envs[env.Name] = env
 	return nil
 }
@@ -355,7 +361,7 @@ func (m *Memory) GetEnv(service, env string) (Env, bool) {
 		return Env{}, false
 	}
 	e, ok := s.Envs[env]
-	e.SSH, e.DB = copySSH(e.SSH), copyDB(e.DB) // don't hand out a pointer into the store
+	e.SSH, e.DB, e.WinRM = copySSH(e.SSH), copyDB(e.DB), copyWinRM(e.WinRM) // don't hand out a pointer into the store
 	return e, ok
 }
 
@@ -385,6 +391,20 @@ func copyDB(p *DBEndpoint) *DBEndpoint {
 		db.Via = &via
 	}
 	return &db
+}
+
+// copyWinRM deep-copies a WinRM endpoint, like copySSH.
+func copyWinRM(p *WinRMEndpoint) *WinRMEndpoint {
+	if p == nil {
+		return nil
+	}
+	w := *p
+	w.ReadOnly = append([]string(nil), w.ReadOnly...)
+	if w.Via != nil {
+		via := *w.Via
+		w.Via = &via
+	}
+	return &w
 }
 
 func (m *Memory) AppendActivity(a Activity) (int64, error) {
@@ -457,7 +477,7 @@ func cloneService(s *Service) *Service {
 	for k, v := range s.Envs {
 		hosts := append([]string(nil), v.Hosts...)
 		v.Hosts = hosts
-		v.SSH, v.DB = copySSH(v.SSH), copyDB(v.DB)
+		v.SSH, v.DB, v.WinRM = copySSH(v.SSH), copyDB(v.DB), copyWinRM(v.WinRM)
 		cp.Envs[k] = v
 	}
 	return cp

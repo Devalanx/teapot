@@ -21,14 +21,19 @@ import (
 // level. Hosts is the exfil guard — empty means unrestricted, non-empty means only
 // those hosts may be targeted.
 type Env struct {
-	Name     string        `json:"name"`
-	BaseURL  string        `json:"base_url,omitempty"` // convenience; the agent may also send a full URL
-	Hosts    []string      `json:"hosts"`              // allowlist (hostnames, no port); empty = unrestricted
-	Access   policy.Access `json:"access"`
-	Disabled bool          `json:"disabled,omitempty"` // a disabled env rejects all agent calls
-	SSH      *SSHEndpoint  `json:"ssh,omitempty"`      // set = this env is an SSH target
-	DB       *DBEndpoint   `json:"db,omitempty"`       // set = this env is a database login
+	Name     string         `json:"name"`
+	BaseURL  string         `json:"base_url,omitempty"` // convenience; the agent may also send a full URL
+	Hosts    []string       `json:"hosts"`              // allowlist (hostnames, no port); empty = unrestricted
+	Access   policy.Access  `json:"access"`
+	Disabled bool           `json:"disabled,omitempty"` // a disabled env rejects all agent calls
+	SSH      *SSHEndpoint   `json:"ssh,omitempty"`      // set = this env is an SSH target
+	DB       *DBEndpoint    `json:"db,omitempty"`       // set = this env is a database login
+	WinRM    *WinRMEndpoint `json:"winrm,omitempty"`    // set = this env is a Windows login (WinRM)
 }
+
+// HasEndpoint reports whether e is a login (SSH, database or Windows) rather than
+// an API environment.
+func (e Env) HasEndpoint() bool { return e.SSH != nil || e.DB != nil || e.WinRM != nil }
 
 // SSHEndpoint makes an env an SSH target. HostKey is the human-confirmed pinned
 // server key (authorized_keys form). ReadOnly lists command prefixes the agent may
@@ -66,6 +71,20 @@ type DBEndpoint struct {
 	CertPin  string   `json:"cert_pin,omitempty"`
 	CA       string   `json:"ca,omitempty"`
 	ReadOnly []string `json:"read_only,omitempty"` // extra read statements (leading words)
+	Via      *ViaRef  `json:"via,omitempty"`
+}
+
+// WinRMEndpoint makes an env a Windows login over WinRM. The password lives in the
+// vault as WINRM_PASSWORD. HTTPS (default) pins the server's TLS leaf certificate
+// (CertPin, SHA-256 hex, public); HTTP is allowed only through Via. ReadOnly adds
+// read cmdlets (Verb-Noun, or Verb- for every noun).
+type WinRMEndpoint struct {
+	Addr     string   `json:"addr"`            // host:port
+	User     string   `json:"user"`            // user, DOMAIN\user or user@domain
+	Login    string   `json:"login,omitempty"` // "" NTLM | basic (HTTPS, local accounts)
+	HTTP     bool     `json:"http,omitempty"`  // plain HTTP (5985), only through Via
+	CertPin  string   `json:"cert_pin,omitempty"`
+	ReadOnly []string `json:"read_only,omitempty"`
 	Via      *ViaRef  `json:"via,omitempty"`
 }
 
