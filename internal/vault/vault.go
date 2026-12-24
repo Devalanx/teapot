@@ -63,6 +63,8 @@ type Vault struct {
 	pass    string            // to re-derive the key if the vault file is replaced
 	last    []byte            // blob last loaded or saved — reload when the file differs
 	locked  bool              // Lock forgot the key: reads see nothing, writes fail
+
+	mustExist bool // OpenLocked: Unlock never initializes an empty store
 }
 
 // ErrLocked is returned when the passphrase does not decrypt the existing vault.
@@ -82,6 +84,16 @@ func Open(persist Persister, passphrase string, red Registrar) (*Vault, error) {
 	return v, nil
 }
 
+// OpenLocked returns a vault that starts locked (hardened daemon): nothing is read
+// until Unlock gets the passphrase. It never creates a vault: with nothing stored,
+// Unlock returns ErrNoVault (so whoever logs in first can't pick the passphrase).
+func OpenLocked(persist Persister, red Registrar) *Vault {
+	return &Vault{persist: persist, red: red, secrets: map[string]record{}, meta: map[string]string{}, locked: true, mustExist: true}
+}
+
+// ErrNoVault is Unlock on an OpenLocked vault with nothing stored.
+var ErrNoVault = errors.New("vault: none created yet")
+
 // open decrypts (or initializes) the store with passphrase into v. On error v's
 // key, secrets and passphrase are left as they were. Caller holds v.mu (or is Open).
 func (v *Vault) open(passphrase string) error {
@@ -93,6 +105,9 @@ func (v *Vault) open(passphrase string) error {
 		return fmt.Errorf("vault: load: %w", err)
 	}
 	n := &Vault{persist: v.persist, red: v.red, secrets: map[string]record{}, meta: map[string]string{}, pass: passphrase}
+	if len(blob) == 0 && v.mustExist {
+		return ErrNoVault
+	}
 	if len(blob) == 0 {
 		n.salt = make([]byte, saltLen)
 		if _, err := rand.Read(n.salt); err != nil {

@@ -91,3 +91,5 @@ echo "   So Teapot unlocks without you typing the passphrase each time, run once
 echo "     $BIN/teapot unlock --remember    (stores it in the OS keychain, not a file)"
 echo "   Your vault isn't copied: set up servers and secrets again on this machine"
 echo "   (agents ask for them as they need them)."
+echo "   Optional, Linux: run Teapot as its own system user so agents can't read the vault:"
+echo "     sudo $BIN/teapot hardened install --user $USER    (README: Hardened mode)"

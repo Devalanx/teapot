@@ -187,6 +187,10 @@ let TOKEN = '';
     history.replaceState(null,'',location.pathname+location.search+'#'+HASH.slice(1).join('&')); }
   try{ if(TOKEN) sessionStorage.setItem('tp-token',TOKEN); else TOKEN=sessionStorage.getItem('tp-token')||''; }catch(e){}
 })();
+// Hardened mode: the console runs as the teapot system user and has no launch
+// codes; the only way in is the vault passphrase (POST /api/login).
+let HARDENED = false;
+try{ const x=new XMLHttpRequest(); x.open('GET','/api/mode',false); x.send(); if(x.status===200) HARDENED=!!JSON.parse(x.responseText).hardened; }catch(e){}
 let ENVS = ['local','dev','stg','prod'];
 const NOREVEAL = ['SSH_KEY','SSH_KEY_PASSPHRASE','DB_CLIENT_KEY']; // private keys are used, never shown
 // columns = the current service's envs (an SSH server may have just "default")
@@ -210,7 +214,10 @@ function toast(m){ const t=document.getElementById('toast'); t.textContent=m; t.
 function svc(name){ return STATE.services.find(s=>s.name===name); }
 
 async function load(){
-  try{ STATE = await api('GET','/api/state'); }catch(e){ document.getElementById('status').textContent='error: '+e.message; return; }
+  if(HARDENED && !TOKEN){ showLogin(); return; }
+  try{ STATE = await api('GET','/api/state'); }catch(e){
+    if(HARDENED && /bad token/.test(e.message)){ TOKEN=''; try{ sessionStorage.removeItem('tp-token'); }catch(_){} showLogin(); return; }
+    document.getElementById('status').textContent='error: '+e.message; return; }
   document.getElementById('status').textContent = STATE.services.length+' services';
   if(!CUR && STATE.services.length) CUR = (FOCUS && svc(FOCUS.service)) ? FOCUS.service : STATE.services[0].name;
   const ap = STATE.pendings.length; document.getElementById('apcount').innerHTML = ap?`<span class="pill pa">${ap}</span>`:'';
@@ -228,6 +235,19 @@ function renderLock(){
   else el.innerHTML='';
   if(L.locked){ const i=document.getElementById('unlockpw'); if(i) i.focus(); }
 }
+function showLogin(){
+  const el=document.getElementById('lockbox'); document.querySelector('main').classList.add('blocked');
+  document.getElementById('vchip').textContent='hardened mode';
+  if(el._sig==='login') return; el._sig='login';
+  el.innerHTML=`<div class="card banner"><h3>Log in to Teapot</h3><div class="item"><span>Teapot runs as its own system user. Type your vault passphrase to open the console (and unlock the vault if it is locked).</span><input id="loginpw" type="password" placeholder="Vault passphrase" autocomplete="off" style="flex:1;min-width:170px" onkeydown="if(event.key==='Enter')login()"><button class="go" onclick="login()">Log in</button></div></div>`;
+  const i=document.getElementById('loginpw'); if(i) i.focus();
+}
+async function login(){ const i=document.getElementById('loginpw'), p=i?i.value:'';
+  if(!p){ if(i) i.focus(); return; }
+  const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({passphrase:p})});
+  if(!r.ok){ toast((await r.text()).trim()); if(i){ i.select(); i.focus(); } return; }
+  TOKEN=(await r.json()).token; H['X-Teapot-Token']=TOKEN; try{ sessionStorage.setItem('tp-token',TOKEN); }catch(e){}
+  if(i) i.value=''; document.getElementById('lockbox')._sig=''; load(); }
 async function unlockVault(kc){ const i=document.getElementById('unlockpw'), p=i?i.value:'';
   if(!kc && !p){ if(i) i.focus(); return; }
   try{ await api('POST','/api/unlock',kc?{keychain:true}:{passphrase:p}); }catch(e){ toast(e.message.trim()); if(i){ i.select(); i.focus(); } return; }

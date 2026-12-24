@@ -31,14 +31,23 @@ import (
 // the human immediately sees exactly what to enter. Appended after the token in the
 // URL hash; never sent to the server.
 func FocusFragment(n engine.Need) string {
-	detail := n.Secret
+	return FocusFor(n.Kind, n.Service, n.Env, NeedDetail(n))
+}
+
+// NeedDetail is the one-line detail of a need: the secret, host or command.
+func NeedDetail(n engine.Need) string {
 	switch n.Kind {
 	case "host", "ssh", "api":
-		detail = n.Host
+		return n.Host
 	case "approval": // the console ignores it; the desktop app's notification shows it
-		detail = n.Code
+		return n.Code
 	}
-	parts := []string{n.Kind, n.Service, n.Env, detail}
+	return n.Secret
+}
+
+// FocusFor is FocusFragment from its parts (the hardened proxy gets them as an event).
+func FocusFor(kind, service, env, detail string) string {
+	parts := []string{kind, service, env, detail}
 	for i, p := range parts {
 		parts[i] = url.QueryEscape(p)
 	}
@@ -55,6 +64,9 @@ type Server struct {
 	mu     sync.Mutex
 	codes  map[string]time.Time // one-time launch code → expiry
 	unlock Unlock               // keychain + legacy file, see lock.go
+
+	hardened bool       // passphrase login only, no launch codes (hardened.go)
+	login    loginLimit // hardened login rate limit
 }
 
 const codeTTL = 2 * time.Minute
@@ -68,6 +80,7 @@ func randHex() string {
 // New builds a Server with a fresh session token.
 func New(eng *engine.Engine) *Server {
 	s := &Server{eng: eng, token: randHex(), mux: http.NewServeMux(), codes: map[string]time.Time{}}
+	s.login.now = time.Now
 	s.routes()
 	return s
 }
@@ -91,8 +104,12 @@ func (s *Server) Start(addr string) (string, error) {
 }
 
 // LaunchURL mints a fresh one-time code and returns the console URL carrying it.
-// Mint one per window open; append FocusFragment as before.
+// Mint one per window open; append FocusFragment as before. Hardened: the bare
+// console URL (the human logs in with the passphrase), then "#"+FocusFragment.
 func (s *Server) LaunchURL() string {
+	if s.hardened {
+		return s.base
+	}
 	c := randHex()
 	s.mu.Lock()
 	now := time.Now()
@@ -108,6 +125,10 @@ func (s *Server) LaunchURL() string {
 
 // handleSession trades a one-time launch code for the session token.
 func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
+	if s.hardened {
+		http.NotFound(w, r)
+		return
+	}
 	if !isLoopback(r.RemoteAddr) {
 		http.Error(w, "loopback only", http.StatusForbidden)
 		return
@@ -155,6 +176,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/env-enabled", s.guard(s.handleEnvEnabled))
 	s.mux.HandleFunc("POST /api/secret-enabled", s.guard(s.handleSecretEnabled))
 	s.mux.HandleFunc("POST /api/session", s.handleSession)
+	s.mux.HandleFunc("GET /api/mode", s.handleMode)
+	s.mux.HandleFunc("POST /api/login", s.handleLogin)
 	s.mux.HandleFunc("POST /api/secret-unset", s.guard(s.handleSecretUnset))
 	s.mux.HandleFunc("POST /api/secret-hosts", s.guard(s.handleSecretHosts))
 	s.mux.HandleFunc("POST /api/secret-rename", s.guard(s.handleSecretRename))

@@ -31,6 +31,25 @@ func (h *memHead) SetMeta(n, v string) error {
 	return nil
 }
 
+func TestNoKeyWhileLocked(t *testing.T) {
+	var key []byte // the hardened daemon before the first login
+	path := filepath.Join(t.TempDir(), "audit.log")
+	l := OpenFunc(path, func() []byte { return key }, &memHead{m: map[string]string{}})
+	if err := l.Append(Record{Kind: "call", Actor: Agent}); !errors.Is(err, ErrNoKey) {
+		t.Fatalf("append while locked: %v", err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("wrote an unsigned record")
+	}
+	key = []byte("k")
+	if err := l.Append(Record{Kind: "call", Actor: Agent}); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := l.Verify(); n != 1 || err != nil {
+		t.Fatalf("verify: %d %v", n, err)
+	}
+}
+
 func newLog(t *testing.T, n int) (*Log, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "audit.log")
@@ -137,9 +156,9 @@ func TestForgedLineDetected(t *testing.T) {
 	if err := json.Unmarshal([]byte(ls[2]), &last); err != nil {
 		t.Fatal(err)
 	}
-	forger := &Log{key: []byte("guess")}
+	forger := []byte("guess")
 	r := Record{Seq: 4, At: last.At, Kind: "call", Actor: Agent, Summary: "nothing happened", Prev: last.Mac}
-	r.Mac = forger.sign(r)
+	r.Mac = sign(forger, r)
 	b, _ := json.Marshal(r)
 	write(t, path, append(ls, string(b)))
 	wantBad(t, l, 4)

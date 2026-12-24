@@ -271,6 +271,34 @@ login or token the first time they need it.
 Then just ask your agent: *"Check disk space on 203.0.113.10 as root."*
 Teapot's window opens, you enter the login once, and the agent carries on.
 
+### Hardened mode (Linux)
+
+Normally Teapot runs as you, so an agent running as you could read the encrypted
+vault file and wherever its passphrase is kept. Hardened mode moves Teapot to its
+own system user, so nothing running as you can read the vault or open the console
+without typing the passphrase. Optional; needs Linux with systemd.
+
+```sh
+sudo ~/.local/bin/teapot hardened install --user "$USER"   # asks before copying your data (or for a new passphrase)
+teapot hardened status
+```
+
+It creates the system user `teapot`, copies the binary to `/usr/local/lib/teapot`
+(root-owned), keeps the data in `/var/lib/teapot` (readable only by `teapot`), and
+starts `teapot.service`. `teapot mcp` in your Claude Code sessions becomes a plain
+pipe to the service's socket (`/run/teapot/teapot.sock`), which only your user and
+root may connect to (checked by the kernel's peer credentials). The service starts
+locked, with no keychain, environment or file to unlock from: open
+`http://127.0.0.1:418/` (the window opens itself when an agent needs you) and log in
+with the vault passphrase — that unlocks it. Wrong passphrases are rate-limited.
+
+Limits: Linux only; root can still read everything; you log in again after every
+restart of the service (and after the idle lock); SSH keys must be pasted into the
+console — the service can't read `~/.ssh` or anything else in your home, so
+`ssh_copy` can't reach your files either; and an agent can make the login wait by
+spamming wrong passphrases. `sudo teapot hardened uninstall` switches back (your
+data stays in `/var/lib/teapot` and it prints how to move it home; `--purge` deletes it).
+
 <details>
 <summary><b>Technical reference</b> — agent tools, CLI, data, tests</summary>
 
@@ -281,7 +309,7 @@ setup form — retry), `deny`.
 
 **CLI:** `teapot mcp`, `teapot ui`, `teapot unlock --remember|--forget`, `teapot ssh add|key|password|run`,
 `teapot secret set`, `teapot allow`, `teapot auth`, `teapot services`, `teapot log`,
-`teapot export curl|postman`.
+`teapot export curl|postman`, `teapot hardened install|uninstall|status`, `teapot daemon`.
 
 **Data:** `~/.config/teapot` — `store.json`, encrypted `vault.bin` (override with
 `TEAPOT_DIR`). The passphrase lives in the OS keychain under service `teapot`,

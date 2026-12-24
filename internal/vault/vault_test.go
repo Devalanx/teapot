@@ -9,6 +9,30 @@ type recorder struct{ added []string }
 
 func (r *recorder) Add(s string) { r.added = append(r.added, s) }
 
+func TestOpenLocked(t *testing.T) {
+	p := &MemPersister{}
+	if v, err := Open(p, "pass-phrase", nil); err != nil || v.Set("s", "e", "N", "val") != nil {
+		t.Fatal(err)
+	}
+	v := OpenLocked(p, nil)
+	if !v.Locked() || v.Has("s", "e", "N") || v.Set("s", "e", "M", "x") != ErrSealed {
+		t.Fatal("a vault opened locked must hide and refuse everything")
+	}
+	if v.Unlock("wrong") == nil || !v.Locked() {
+		t.Fatal("wrong passphrase unlocked it")
+	}
+	if err := v.Unlock("pass-phrase"); err != nil || !v.Has("s", "e", "N") {
+		t.Fatalf("unlock: %v", err)
+	}
+	empty := &MemPersister{}
+	if err := OpenLocked(empty, nil).Unlock("first-comer"); err != ErrNoVault {
+		t.Fatalf("unlock with nothing stored: %v, want ErrNoVault", err)
+	}
+	if b, _ := empty.Load(); len(b) != 0 {
+		t.Fatal("OpenLocked created a vault")
+	}
+}
+
 func TestSetGetHasNamesDelete(t *testing.T) {
 	red := &recorder{}
 	v, err := Open(&MemPersister{}, "pass-phrase", red)

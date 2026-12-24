@@ -1,4 +1,4 @@
-// Teapot desktop shell. Two modes:
+// Teapot desktop shell. Two modes (plus hardened, below):
 //
 //  • standalone — launched on its own: show the unlock screen, spawn the daemon
 //    (`teapot ui --no-open`) with the passphrase, load the console it prints.
@@ -6,6 +6,9 @@
 //    is already running (e.g. `teapot mcp`); just load that URL. The daemon re-launches
 //    us with a new URL whenever a call needs the human — single-instance makes that
 //    focus this window and jump to the blocked item instead of opening a second one.
+//  • hardened — /etc/teapot/hardened.json exists: the broker is the `teapot` system
+//    user's daemon. Never spawn `teapot ui`; load its console, where the human logs
+//    in with the vault passphrase. `teapot mcp` (a proxy) re-launches us on a need.
 const { app, BrowserWindow, ipcMain, Notification } = require('electron')
 const { spawn } = require('child_process')
 const fs = require('fs')
@@ -210,12 +213,42 @@ function isTeapotPort(port) {
   return false
 }
 
-// trustedConsole: a console URL from our own daemon, or one served by a trusted
-// Teapot process. Anything else (an attacker's loopback page) is refused.
+// hardenedConfig: /etc/teapot/hardened.json when hardened mode is installed. Only
+// a root-owned file nobody else can write counts (root installed it).
+function hardenedConfig() {
+  try {
+    const f = '/etc/teapot/hardened.json'
+    const st = fs.statSync(f)
+    if (st.uid !== 0 || (st.mode & 0o022)) return null
+    const c = JSON.parse(fs.readFileSync(f, 'utf8'))
+    if (typeof c.console !== 'string' || !consoleURL('http://' + c.console + '/')) return null
+    return { origin: 'http://' + c.console, port: Number(c.console.split(':').pop()), daemonUID: Number(c.daemon_uid) }
+  } catch { return null }
+}
+const hardened = hardenedConfig()
+
+// servedByDaemon: the hardened console port is listened on by the teapot user
+// (/proc/net/tcp shows each socket's owner uid), not by a process that grabbed it
+// while the daemon was down — the human types the passphrase into this page.
+function servedByDaemon(port) {
+  const want = '0100007F:' + port.toString(16).toUpperCase().padStart(4, '0')
+  try {
+    for (const line of fs.readFileSync('/proc/net/tcp', 'utf8').split('\n').slice(1)) {
+      const c = line.trim().split(/\s+/)
+      if (c.length > 7 && c[1] === want && c[3] === '0A') return Number(c[7]) === hardened.daemonUID
+    }
+  } catch { /* fall through */ }
+  return false
+}
+
+// trustedConsole: a console URL from our own daemon, one served by a trusted
+// Teapot process, or the hardened daemon's console. Anything else (an attacker's
+// loopback page) is refused.
 let ownOrigin = ''
 function trustedConsole(u) {
   if (!consoleURL(u)) return false
   const x = new URL(u)
+  if (hardened && x.origin === hardened.origin) return servedByDaemon(hardened.port)
   return x.origin === ownOrigin || isTeapotPort(Number(x.port))
 }
 
@@ -280,6 +313,18 @@ app.whenReady().then(async () => {
     ownOrigin = new URL(attached).origin
     await win.loadURL(attached)
     maybeShoot()
+    return
+  }
+
+  // Hardened mode: the daemon is a system service; log in on its console page.
+  if (hardened) {
+    const u = hardened.origin + '/'
+    if (trustedConsole(u)) {
+      await win.loadURL(u)
+      maybeShoot()
+    } else {
+      process.stderr.write('hardened mode: ' + u + ' is not served by the teapot daemon — is it running? (teapot hardened status)\n')
+    }
     return
   }
 

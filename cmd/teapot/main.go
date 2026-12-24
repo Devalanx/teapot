@@ -24,6 +24,7 @@ import (
 	"github.com/elitesoft/teapot/internal/audit"
 	"github.com/elitesoft/teapot/internal/engine"
 	"github.com/elitesoft/teapot/internal/export"
+	"github.com/elitesoft/teapot/internal/hardened"
 	"github.com/elitesoft/teapot/internal/httpexec"
 	"github.com/elitesoft/teapot/internal/keychain"
 	"github.com/elitesoft/teapot/internal/mcp"
@@ -68,6 +69,10 @@ func main() {
 		err = cmdUI(args)
 	case "unlock":
 		err = cmdUnlock(args)
+	case "hardened":
+		err = cmdHardened(args)
+	case "daemon":
+		err = cmdDaemon(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -104,6 +109,11 @@ func usage() {
   teapot unlock --remember                      store the vault passphrase in the OS keychain (asks for it)
   teapot unlock --forget                        remove it from the OS keychain
   teapot mcp                                    serve the agent (MCP) on stdio; opens the console when a secret is needed
+                                                (hardened mode: a proxy to the daemon's socket)
+  sudo teapot hardened install --user <login>   hardened mode (Linux): the broker runs as system user teapot
+  sudo teapot hardened uninstall [--purge]      back to normal mode (--purge deletes /var/lib/teapot)
+  teapot hardened status                        mode, service, socket, vault locked or not
+  teapot daemon                                 the hardened broker (started by systemd as teapot)
 
 Env: TEAPOT_DIR (data dir); TEAPOT_IDLE_LOCK (forget the vault key after this long
 idle, e.g. 8h; default 12h; 0 = never). Commands you run ask for the passphrase;
@@ -169,13 +179,16 @@ func openEngineWith(onNeed func(engine.Need), wait time.Duration, src passSource
 	if err != nil {
 		return nil, err
 	}
-	key, err := v.DeriveKey("teapot-audit") // only the passphrase holder can sign or check the audit log
+	key, err := v.DeriveKey(auditLabel) // only the passphrase holder can sign or check the audit log
 	if err != nil {
 		return nil, err
 	}
 	return engine.New(engine.Config{Store: st, Vault: v, Redactor: red, Executor: httpexec.New(), OnNeed: onNeed, Wait: wait,
 		Audit: audit.Open(filepath.Join(dir, "audit.log"), key, v)}), nil
 }
+
+// auditLabel derives the audit log's MAC key from the vault key.
+const auditLabel = "teapot-audit"
 
 // passphrase finds the vault passphrase for src (see passSource). A hidden prompt
 // is used only on a terminal: under MCP, stdin is the protocol stream and must
@@ -638,6 +651,9 @@ func cmdExport(args []string) error {
 }
 
 func cmdMCP(_ []string) error {
+	if hardened.Enabled() { // the daemon holds the vault; never open one here
+		return mcpProxy()
+	}
 	// Auto-open the console when a call needs the human (missing secret / un-allowed
 	// host), throttled so rapid retries don't spam browser tabs. The UI and the MCP
 	// server share ONE engine, so a secret the human adds is live for the next call.

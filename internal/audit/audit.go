@@ -65,7 +65,7 @@ type HeadStore interface {
 // (appends hold a file lock next to the log).
 type Log struct {
 	path string
-	key  []byte
+	key  func() []byte // nil result: no key (the vault is locked)
 	head HeadStore
 	mu   sync.Mutex
 }
@@ -73,8 +73,18 @@ type Log struct {
 // Open returns the log at path, signed with key, its head kept in head. The file
 // is created on the first Append.
 func Open(path string, key []byte, head HeadStore) *Log {
+	return OpenFunc(path, func() []byte { return key }, head)
+}
+
+// OpenFunc is Open with the key asked for on each use (the hardened daemon starts
+// locked, so the key exists only after the human unlocks). A nil key makes Append
+// and Verify fail with ErrNoKey.
+func OpenFunc(path string, key func() []byte, head HeadStore) *Log {
 	return &Log{path: path, key: key, head: head}
 }
+
+// ErrNoKey: the log can't be signed or checked while the vault is locked.
+var ErrNoKey = errors.New("audit log: vault locked")
 
 // Error is a verification failure: the first record (by seq) that doesn't check out.
 type Error struct {
@@ -101,6 +111,10 @@ func (l *Log) Append(r Record) error {
 		return err
 	}
 	defer unlock()
+	key := l.key()
+	if key == nil {
+		return ErrNoKey
+	}
 	seq, prev, err := l.last()
 	if err != nil {
 		return err
@@ -117,7 +131,7 @@ func (l *Log) Append(r Record) error {
 		r.Summary = r.Summary[:cut] + "…"
 	}
 	r.Seq, r.Prev, r.Mac = seq+1, prev, ""
-	r.Mac = l.sign(r)
+	r.Mac = sign(key, r)
 	line, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -192,10 +206,10 @@ func (l *Log) headValue() (int64, string, bool) {
 }
 
 // sign is HMAC-SHA256(key, prev || canonical JSON of r without its mac), hex.
-func (l *Log) sign(r Record) string {
+func sign(key []byte, r Record) string {
 	r.Mac = ""
 	b, _ := json.Marshal(r)
-	h := hmac.New(sha256.New, l.key)
+	h := hmac.New(sha256.New, key)
 	h.Write([]byte(r.Prev))
 	h.Write(b)
 	return hex.EncodeToString(h.Sum(nil))
@@ -210,6 +224,10 @@ func (l *Log) Verify() (int64, error) {
 		return 0, err
 	}
 	defer unlock()
+	key := l.key()
+	if key == nil {
+		return 0, ErrNoKey
+	}
 	headSeq, headMac, hasHead := l.headValue()
 	f, err := os.Open(l.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -239,7 +257,7 @@ func (l *Log) Verify() (int64, error) {
 			return seq, &Error{Seq: seq + 1, Reason: fmt.Sprintf("found seq %d where %d belongs (a record was removed or moved)", r.Seq, seq+1)}
 		case r.Prev != prev:
 			return seq, &Error{Seq: r.Seq, Reason: "does not chain to the record before it"}
-		case !hmac.Equal([]byte(r.Mac), []byte(l.sign(r))):
+		case !hmac.Equal([]byte(r.Mac), []byte(sign(key, r))):
 			return seq, &Error{Seq: r.Seq, Reason: "MAC does not match (edited or forged)"}
 		}
 		seq, prev = r.Seq, r.Mac
