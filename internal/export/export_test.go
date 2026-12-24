@@ -116,3 +116,52 @@ func TestPostmanStructureAndSecrets(t *testing.T) {
 		t.Fatal("placeholder missing in request")
 	}
 }
+
+func TestCurlNewModes(t *testing.T) {
+	a := store.Activity{Method: "POST", URL: "https://api.x/v1/items", ReqBody: "a=1",
+		Injections: []store.Injection{{Mode: "form", Key: "token", Secret: "FORM_TOKEN"}}}
+	c, err := CurlPlaceholder(a)
+	if err != nil || !strings.Contains(c, "--data-raw 'a=1&token={{FORM_TOKEN}}'") {
+		t.Fatalf("form: %v\n%s", err, c)
+	}
+	a = store.Activity{Method: "GET", URL: "https://abc.execute-api.us-east-1.amazonaws.com/prod/x",
+		Injections: []store.Injection{{Mode: "sigv4", Secret: "AWS_SECRET_ACCESS_KEY", Region: "us-east-1", AWSService: "execute-api"}}}
+	c, err = CurlPlaceholder(a)
+	if err != nil || !strings.Contains(c, "--aws-sigv4 'aws:amz:us-east-1:execute-api'") || !strings.Contains(c, "--user '{{AWS_ACCESS_KEY_ID}}:{{AWS_SECRET_ACCESS_KEY}}'") {
+		t.Fatalf("sigv4: %v\n%s", err, c)
+	}
+	r, err := CurlResolved(a, func(n string) (string, bool) { return map[string]string{"AWS_ACCESS_KEY_ID": "AKID", "AWS_SECRET_ACCESS_KEY": "SK"}[n], true })
+	if err != nil || !strings.Contains(r, "--user 'AKID:SK'") {
+		t.Fatalf("sigv4 resolved: %v\n%s", err, r)
+	}
+	a = store.Activity{Method: "GET", URL: "https://api.pay/v1/me",
+		Injections: []store.Injection{{Mode: "oauth2_cc", Key: "cid", Secret: "OAUTH_CLIENT_SECRET", TokenURL: "https://login.pay/token"}}}
+	c, err = CurlPlaceholder(a)
+	if err != nil || !strings.Contains(c, "Bearer {{OAUTH2_TOKEN}}") || !strings.Contains(c, "# OAUTH2_TOKEN: POST https://login.pay/token") {
+		t.Fatalf("oauth2: %v\n%s", err, c)
+	}
+	r, err = CurlResolved(a, func(n string) (string, bool) { return "client-secret-value", true })
+	if err != nil || strings.Contains(r, "client-secret-value") {
+		t.Fatalf("a resolved export doesn't mint or show the token: %v\n%s", err, r)
+	}
+}
+
+func TestPostmanAuthObjects(t *testing.T) {
+	acts := []store.Activity{
+		{Code: "aws.x", Service: "aws", Method: "GET", URL: "https://a/x",
+			Injections: []store.Injection{{Mode: "sigv4", Secret: "AWS_SECRET_ACCESS_KEY", Region: "eu-west-1", AWSService: "s3"}}},
+		{Code: "pay.me", Service: "pay", Method: "GET", URL: "https://p/me",
+			Injections: []store.Injection{{Mode: "oauth2_cc", Key: "cid", Secret: "OAUTH_CLIENT_SECRET", TokenURL: "https://login.p/token", Scope: "read"}}},
+	}
+	b, err := Postman("t", acts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(b)
+	for _, want := range []string{`"type": "awsv4"`, `"value": "eu-west-1"`, `"value": "{{AWS_ACCESS_KEY_ID}}"`,
+		`"type": "oauth2"`, `"value": "client_credentials"`, `"value": "https://login.p/token"`, `"value": "{{OAUTH_CLIENT_SECRET}}"`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}

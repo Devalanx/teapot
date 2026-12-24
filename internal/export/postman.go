@@ -28,6 +28,14 @@ type pmRequest struct {
 	Header []pmHeader `json:"header"`
 	URL    pmURL      `json:"url"`
 	Body   *pmBody    `json:"body,omitempty"`
+	Auth   *pmAuth    `json:"auth,omitempty"`
+}
+
+// pmAuth is a Postman request auth object (awsv4, oauth2).
+type pmAuth struct {
+	Type   string  `json:"type"`
+	AWSV4  []pmVar `json:"awsv4,omitempty"`
+	OAuth2 []pmVar `json:"oauth2,omitempty"`
 }
 type pmHeader struct {
 	Key   string `json:"key"`
@@ -109,10 +117,26 @@ func toRequest(a store.Activity, secrets map[string]bool) pmRequest {
 	for k, v := range a.ReqHeaders {
 		headers[k] = v
 	}
+	var auth *pmAuth
+	body := a.ReqBody
 	for _, in := range a.Injections {
 		secrets[in.Secret] = true
 		ph := "{{" + in.Secret + "}}"
 		switch strings.ToLower(in.Mode) {
+		case "sigv4":
+			delete(secrets, in.Secret)
+			secrets["AWS_ACCESS_KEY_ID"], secrets["AWS_SECRET_ACCESS_KEY"] = true, true
+			auth = &pmAuth{Type: "awsv4", AWSV4: []pmVar{{Key: "accessKey", Value: "{{AWS_ACCESS_KEY_ID}}"},
+				{Key: "secretKey", Value: "{{AWS_SECRET_ACCESS_KEY}}"}, {Key: "region", Value: in.Region}, {Key: "service", Value: in.AWSService}}}
+		case "oauth2_cc":
+			auth = &pmAuth{Type: "oauth2", OAuth2: []pmVar{{Key: "grant_type", Value: "client_credentials"},
+				{Key: "accessTokenUrl", Value: in.TokenURL}, {Key: "clientId", Value: in.Key}, {Key: "clientSecret", Value: ph},
+				{Key: "scope", Value: in.Scope}, {Key: "client_authentication", Value: map[bool]string{true: "header", false: "body"}[in.ClientAuth == "basic"]}}}
+		case "form":
+			if body != "" {
+				body += "&"
+			}
+			body += in.Key + "=" + ph
 		case "bearer":
 			headers["Authorization"] = "Bearer " + ph
 		case "basic":
@@ -136,9 +160,9 @@ func toRequest(a store.Activity, secrets map[string]bool) pmRequest {
 	for _, k := range keys {
 		hdr = append(hdr, pmHeader{Key: k, Value: headers[k]})
 	}
-	req := pmRequest{Method: method, Header: hdr, URL: pmURL{Raw: rawURL}}
-	if a.ReqBody != "" {
-		req.Body = &pmBody{Mode: "raw", Raw: a.ReqBody}
+	req := pmRequest{Method: method, Header: hdr, URL: pmURL{Raw: rawURL}, Auth: auth}
+	if body != "" {
+		req.Body = &pmBody{Mode: "raw", Raw: body}
 	}
 	return req
 }
