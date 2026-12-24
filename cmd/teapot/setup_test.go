@@ -32,3 +32,30 @@ func TestMergeSettingsKeepsAndIsIdempotent(t *testing.T) {
 		t.Fatalf("deny rule added %d times", n)
 	}
 }
+
+func TestStablePathPrefersLinkOnPath(t *testing.T) {
+	dir := t.TempDir()
+	real := filepath.Join(dir, "Cellar", "teapot")
+	if err := os.MkdirAll(filepath.Dir(real), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(real, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(dir, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(bin, "teapot")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if got := stablePath(real); got != link {
+		t.Fatalf("stablePath = %q, want %q", got, link)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if got := stablePath(real); got != real {
+		t.Fatalf("no teapot on PATH: stablePath = %q, want %q", got, real)
+	}
+}

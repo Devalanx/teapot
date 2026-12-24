@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"github.com/elitesoft/teapot/claude"
+	"github.com/elitesoft/teapot/internal/web"
 )
 
 // version is set at release time (-ldflags "-X main.version=…").
@@ -28,9 +29,7 @@ func cmdSetup(_ []string) error {
 	if err != nil {
 		return err
 	}
-	if p, err := filepath.EvalSymlinks(bin); err == nil {
-		bin = p
-	}
+	bin = stablePath(bin)
 	dir := filepath.Join(home, ".claude")
 	say := func(s string) { fmt.Println("==> " + s) }
 
@@ -69,10 +68,70 @@ func cmdSetup(_ []string) error {
 		fmt.Printf("   claude CLI not found — run this once it's installed:\n   claude mcp add -s user teapot -- %s mcp\n", bin)
 	}
 
+	if runtime.GOOS == "linux" {
+		if _, app, ok := web.BundledApp(); ok {
+			say("App menu entry")
+			if err := writeDesktopEntry(home, bin, filepath.Join(app, "icon.png")); err != nil {
+				return err
+			}
+		}
+	}
+
 	say("Done. Restart Claude Code sessions so they load Teapot.")
 	fmt.Println("   So Teapot unlocks without you typing the passphrase each time, run once:")
 	fmt.Println("     teapot unlock --remember    (stores it in the OS keychain, not a file)")
 	return nil
+}
+
+// stablePath prefers the `teapot` found on PATH when it is this same binary: a
+// package manager's link (brew's bin/teapot) survives upgrades, while the
+// resolved file (Cellar/teapot/<version>/…) is deleted by the next one.
+func stablePath(exe string) string {
+	p, err := exec.LookPath("teapot")
+	if err != nil {
+		return exe
+	}
+	if abs, err := filepath.Abs(p); err == nil {
+		p = abs
+	}
+	a, err1 := os.Stat(p)
+	b, err2 := os.Stat(exe)
+	if err1 == nil && err2 == nil && os.SameFile(a, b) {
+		return p
+	}
+	return exe
+}
+
+// writeDesktopEntry puts Teapot in the Linux app menu (freedesktop .desktop file).
+func writeDesktopEntry(home, bin, icon string) error {
+	p := filepath.Join(home, ".local", "share", "applications", "teapot.desktop")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		return err
+	}
+	entry := fmt.Sprintf(`[Desktop Entry]
+Type=Application
+Name=Teapot
+GenericName=Credential broker
+Comment=Lets AI agents use SSH and APIs without seeing your secrets
+Exec="%s" app
+Icon=%s
+Terminal=false
+Categories=Development;Security;
+StartupWMClass=Teapot
+Keywords=SSH;API;secrets;MCP;vault;
+`, bin, icon)
+	return os.WriteFile(p, []byte(entry), 0o644)
+}
+
+// cmdApp opens the desktop app a package installed next to this binary.
+func cmdApp(_ []string) error {
+	electron, app, ok := web.BundledApp()
+	if !ok {
+		return errors.New("the desktop app isn't installed with this teapot (macOS and Windows packages are command-line only for now); `teapot ui` opens the console in a browser window")
+	}
+	cmd := exec.Command(electron, app)
+	cmd.Env = web.AppEnv()
+	return cmd.Start()
 }
 
 func pythonCmd() string {

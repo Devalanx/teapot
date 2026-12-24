@@ -266,8 +266,10 @@ calls through Teapot, deny rules that keep agents away from the vault and `~/.ss
 and registers the MCP server. Needs python3 for the guard hook. Safe to re-run.
 Restart open Claude Code sessions afterwards.
 
-The packages hold the command-line tool only. Without the desktop app, Teapot opens
-its window in Chrome/Chromium (or your browser).
+On Linux every package includes the desktop app: Teapot appears in your app menu
+(`teapot app` opens it), and requests pop up in the corner of the screen. On macOS
+and Windows the packages are command-line only for now, and Teapot opens its window
+in Chrome/Chromium (or your browser).
 
 From source, with the desktop app (Linux):
 
@@ -337,7 +339,7 @@ data stays in `/var/lib/teapot` and it prints how to move it home; `--purge` del
 Answers: `allow`, `ask` (user is approving — retry), `setup` (user is filling in the
 setup form — retry), `deny`.
 
-**CLI:** `teapot setup`, `teapot version`, `teapot mcp`, `teapot ui`, `teapot unlock --remember|--forget`, `teapot ssh add|key|password|run`,
+**CLI:** `teapot setup`, `teapot app`, `teapot version`, `teapot mcp`, `teapot ui`, `teapot unlock --remember|--forget`, `teapot ssh add|key|password|run`,
 `teapot secret set`, `teapot allow`, `teapot auth`, `teapot services`, `teapot log`,
 `teapot export curl|postman`, `teapot hardened install|uninstall|status`, `teapot daemon`.
 

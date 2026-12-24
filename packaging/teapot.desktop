@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Teapot
+GenericName=Credential broker
+Comment=Lets AI agents use SSH and APIs without seeing your secrets
+Exec=/usr/bin/teapot app
+Icon=teapot
+Terminal=false
+Categories=Development;Security;
+StartupWMClass=Teapot
+Keywords=SSH;API;secrets;MCP;vault;

@@ -1,5 +1,6 @@
-# Release Teapot's command-line binary to GitHub Releases, Homebrew (macOS + Linux),
-# winget (Windows) and .deb/.rpm. Runs from .github/workflows/release.yml on a v* tag.
+# Release Teapot to GitHub Releases, Homebrew (macOS + Linux), winget (Windows) and
+# .deb/.rpm. Linux packages carry the desktop app (scripts/desktop-bundle.sh); macOS
+# and Windows are command-line only for now. Runs from .github/workflows/release.yml on a v* tag.
 # Local check: goreleaser release --snapshot --clean
 version: 2
 
@@ -8,18 +9,40 @@ project_name: teapot
 before:
   hooks:
     - go mod tidy
+    - ./scripts/desktop-bundle.sh
 
 builds:
-  - main: ./cmd/teapot
+  - id: linux
+    main: ./cmd/teapot
     binary: teapot
     env: [CGO_ENABLED=0]
-    goos: [linux, darwin, windows]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{.Version}}"]
+  - id: other
+    main: ./cmd/teapot
+    binary: teapot
+    env: [CGO_ENABLED=0]
+    goos: [darwin, windows]
     goarch: [amd64, arm64]
     flags: [-trimpath]
     ldflags: ["-s -w -X main.version={{.Version}}"]
 
 archives:
-  - formats: [tar.gz]
+  # Linux: teapot plus the desktop app in desktop/ (found next to the binary).
+  - id: linux
+    ids: [linux]
+    formats: [tar.gz]
+    files:
+      - LICENSE
+      - README.md
+      - src: "build/desktop/{{ .Os }}_{{ .Arch }}/desktop/**/*"
+        dst: desktop
+        strip_parent: false
+  - id: other
+    ids: [other]
+    formats: [tar.gz]
     format_overrides:
       - goos: windows
         formats: [zip]
@@ -46,6 +69,7 @@ brews:
       email: devalanx@users.noreply.github.com
     install: |
       bin.install "teapot"
+      libexec.install "desktop" if File.directory?("desktop")
     test: |
       system "#{bin}/teapot", "version"
     caveats: |
@@ -63,6 +87,7 @@ winget:
     publisher_url: https://github.com/Devalanx
     release_notes_url: https://github.com/Devalanx/teapot/releases/tag/{{ .Tag }}
     tags: [ai, agents, secrets, ssh, mcp]
+    ids: [other]
     commit_author:
       name: Devalanx
       email: devalanx@users.noreply.github.com
@@ -80,8 +105,23 @@ winget:
 
 nfpms:
   - package_name: teapot
+    ids: [linux]
     homepage: https://github.com/Devalanx/teapot
     maintainer: Devalanx <devalanx@users.noreply.github.com>
     description: Local credential broker for AI agents
     license: AGPL-3.0-only
     formats: [deb, rpm]
+    contents:
+      - src: "build/desktop/{{ .Os }}_{{ .Arch }}/desktop"
+        dst: /usr/lib/teapot/desktop
+        type: tree
+      # Electron's sandbox helper must be setuid root (Ubuntu blocks the
+      # user-namespace sandbox the archive install falls back to).
+      - src: "build/desktop/{{ .Os }}_{{ .Arch }}/chrome-sandbox"
+        dst: /usr/lib/teapot/desktop/electron/chrome-sandbox
+        file_info:
+          mode: 04755
+      - src: packaging/teapot.desktop
+        dst: /usr/share/applications/teapot.desktop
+      - src: desktop/icons/teapot-512.png
+        dst: /usr/share/icons/hicolor/512x512/apps/teapot.png

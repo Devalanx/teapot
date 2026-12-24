@@ -42,13 +42,62 @@ func appFlags(profile string) []string {
 func openElectron(url string) error {
 	bin, dir := os.Getenv("TEAPOT_ELECTRON"), os.Getenv("TEAPOT_DESKTOP")
 	if bin == "" || dir == "" {
-		return os.ErrNotExist
+		var ok bool
+		if bin, dir, ok = BundledApp(); !ok {
+			return os.ErrNotExist
+		}
 	}
 	// The URL carries a one-time console login: hand it over stdin, never argv
 	// (any same-user process can read /proc/<pid>/cmdline).
 	cmd := exec.Command(bin, dir, "--url-stdin")
+	cmd.Env = AppEnv()
 	cmd.Stdin = strings.NewReader(url + "\n")
 	return cmd.Start()
+}
+
+// BundledApp finds the desktop app a package installed next to this binary:
+// desktop/{electron,app} beside it (archive), in ../libexec (Homebrew) or in
+// ../lib/teapot (deb/rpm). It returns the Electron binary and the app folder.
+func BundledApp() (electron, app string, ok bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", "", false
+	}
+	if p, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = p
+	}
+	dir := filepath.Dir(exe)
+	name := "electron"
+	if runtime.GOOS == "windows" {
+		name = "electron.exe"
+	}
+	for _, d := range []string{
+		filepath.Join(dir, "desktop"),
+		filepath.Join(dir, "..", "libexec", "desktop"),
+		filepath.Join(dir, "..", "lib", "teapot", "desktop"),
+	} {
+		e, a := filepath.Join(d, "electron", name), filepath.Join(d, "app")
+		if fi, err := os.Stat(e); err == nil && fi.Mode().IsRegular() {
+			if _, err := os.Stat(filepath.Join(a, "main.js")); err == nil {
+				return filepath.Clean(e), filepath.Clean(a), true
+			}
+		}
+	}
+	return "", "", false
+}
+
+// AppEnv is the environment for the desktop app: TEAPOT_BIN names this binary,
+// the one the app trusts to start the daemon and hand the passphrase to.
+func AppEnv() []string {
+	env := os.Environ()
+	if os.Getenv("TEAPOT_BIN") == "" {
+		if exe, err := os.Executable(); err == nil {
+			if p, err := filepath.EvalSymlinks(exe); err == nil {
+				env = append(env, "TEAPOT_BIN="+p)
+			}
+		}
+	}
+	return env
 }
 
 // OpenApp opens url as an app-like window. Preference order:

@@ -73,6 +73,8 @@ func main() {
 		err = cmdHardened(args)
 	case "setup":
 		err = cmdSetup(args)
+	case "app":
+		err = cmdApp(args)
 	case "version", "--version":
 		fmt.Println("teapot", version)
 		return
@@ -94,6 +96,8 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `teapot — secure API door
 
+  teapot setup                                  connect Teapot to Claude Code (skill, guard hook, MCP server, app menu entry)
+  teapot app                                    open the Teapot desktop app
   teapot secret set <service> <env> <NAME>     store a secret (prompts, hidden)
   teapot allow <service> <env> <host> [access] allow a host (access: full|open|guarded|ask|locked, default guarded)
   teapot services                               list services, envs, secret names
