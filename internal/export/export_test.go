@@ -130,7 +130,9 @@ func TestCurlNewModes(t *testing.T) {
 	if err != nil || !strings.Contains(c, "--aws-sigv4 'aws:amz:us-east-1:execute-api'") || !strings.Contains(c, "--user '{{AWS_ACCESS_KEY_ID}}:{{AWS_SECRET_ACCESS_KEY}}'") {
 		t.Fatalf("sigv4: %v\n%s", err, c)
 	}
-	r, err := CurlResolved(a, func(n string) (string, bool) { return map[string]string{"AWS_ACCESS_KEY_ID": "AKID", "AWS_SECRET_ACCESS_KEY": "SK"}[n], true })
+	r, err := CurlResolved(a, func(n string) (string, bool) {
+		return map[string]string{"AWS_ACCESS_KEY_ID": "AKID", "AWS_SECRET_ACCESS_KEY": "SK"}[n], true
+	})
 	if err != nil || !strings.Contains(r, "--user 'AKID:SK'") {
 		t.Fatalf("sigv4 resolved: %v\n%s", err, r)
 	}

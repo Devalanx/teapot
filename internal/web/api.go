@@ -75,6 +75,7 @@ type winrmDTO struct {
 	CertPin  string   `json:"cert_pin,omitempty"`
 	ReadOnly []string `json:"read_only,omitempty"`
 }
+
 // apiDTO is an API env's HTTP settings for the console. Pins and the CA are
 // public; the client key and every token stay in the vault.
 type apiDTO struct {
