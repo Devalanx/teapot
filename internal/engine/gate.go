@@ -21,6 +21,8 @@ type gateCall struct {
 	Code    string // masked exact-request key: approvals and activity
 	Target  string // user@addr or host, shown to the human
 	What    string // noun for agent messages: "command", "query"
+	Request string // the whole request (masked) for the approval card
+	Reason  string // the agent's note for the human; not part of the key
 	Access  policy.Access
 	Effect  policy.Effect
 	// Refs are all secrets the call resolves; AgentRefs is the subset the AGENT
@@ -66,8 +68,9 @@ func (e *Engine) gateApprove(ctx context.Context, g gateCall) *gateStop {
 		if e.consumeApproval(g.Service, g.Env, g.Code) {
 			return nil
 		}
-		cr := CallRequest{Code: g.Code, Service: g.Service, Env: g.Env, Method: strings.ToUpper(g.Kind), URL: g.Kind + "://" + g.Target}
-		pid := e.recordPending(cr, g.Target, g.Code) // the code IS the exact request
+		pid := e.recordPending(Pending{Code: g.Code, Service: g.Service, Env: g.Env, Method: strings.ToUpper(g.Kind),
+			URL: g.Kind + "://" + g.Target, Host: g.Target, Reason: g.Reason, Request: g.Request,
+			key: g.Code}) // the code IS the exact request
 		approved, denied := e.waitApproval(ctx, g.Service, g.Env, g.Code, pid)
 		if denied {
 			return &gateStop{Decision: "deny", Message: "the user denied this " + g.What}

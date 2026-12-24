@@ -43,6 +43,7 @@ type SQLRequest struct {
 	Params       []any
 	MaxRows      int
 	Timeout      time.Duration
+	Reason       string // the agent's note for the human; not part of the key
 }
 
 // SQLResult is what the agent gets back.
@@ -169,7 +170,7 @@ func (e *Engine) SQLQuery(ctx context.Context, r SQLRequest) (*SQLResult, error)
 	cr := e.runConnector(ctx, sqlConnector{run: e.sql}, connCall{
 		Endpoint: dbEndpoint(r.Service, r.Env, db), Env: env, Via: db.Via, DefPort: defaultDBPort[db.Engine],
 		Req:  ConnRequest{Text: r.Query, Params: r.Params, Timeout: r.Timeout, MaxRows: r.MaxRows},
-		Code: e.sqlCode(r), Target: target, What: "query",
+		Code: e.sqlCode(r), Target: target, What: "query", Request: e.sqlRequestText(r), Reason: r.Reason,
 	})
 	if cr.Fatal != nil {
 		return nil, cr.Fatal
@@ -242,8 +243,10 @@ func (e *Engine) sqlRows(res *SQLResult, out Output) {
 	full, _ := json.Marshal(objs)
 	if len(full) <= e.maxPreview {
 		res.Rows = objs
+		e.remember(string(full))
 		return
 	}
+	defer func() { shown, _ := json.Marshal(res.Rows); e.remember(string(shown)) }()
 	size := 2
 	for _, o := range objs {
 		b, _ := json.Marshal(o)
@@ -263,6 +266,16 @@ func (e *Engine) sqlCode(r SQLRequest) string {
 	if len(r.Params) > 0 {
 		b, _ := json.Marshal(r.Params)
 		c += " params " + string(b)
+	}
+	return e.red.Mask(c)
+}
+
+// sqlRequestText is the query and its parameters (template form) for the approval card.
+func (e *Engine) sqlRequestText(r SQLRequest) string {
+	c := r.Query
+	if len(r.Params) > 0 {
+		b, _ := json.MarshalIndent(r.Params, "", "  ")
+		c += "\n--- params ---\n" + string(b)
 	}
 	return e.red.Mask(c)
 }

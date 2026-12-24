@@ -85,6 +85,10 @@
   .banner{ border-color:var(--warn); } .banner h3{ margin:0 0 8px; font-size:13.5px; font-weight:600; color:var(--warn); display:flex;align-items:center;gap:7px; }
   .item{ display:flex; flex-wrap:wrap; align-items:center; gap:9px; padding:9px 0; border-top:1px solid var(--line); }
   .item:first-of-type{ border-top:0; }
+  .pdet{ flex-basis:100%; min-width:0; }
+  .req{ white-space:pre-wrap; word-break:break-all; max-height:240px; overflow:auto; margin:6px 0 0; padding:8px 10px; background:var(--surface-2); border:1px solid var(--line); border-radius:6px; font-family:ui-monospace,"SF Mono",Menlo,monospace; font-size:12px; }
+  .reqsteps{ margin:6px 0 0; padding-left:22px; } .reqsteps li{ margin-bottom:6px; }
+  .fromout{ margin-top:6px; padding:5px 9px; border-radius:6px; background:var(--danger-bg); color:var(--danger); font-weight:600; font-size:12.5px; }
   .tabs{ display:flex; gap:4px; border-bottom:1px solid var(--line); margin-bottom:16px; flex-wrap:wrap; }
   .tabs button{ border:0; border-bottom:2px solid transparent; background:none; padding:8px 12px; font-size:13px; color:var(--mut); cursor:pointer; margin-bottom:-1px; }
   .tabs button:hover{ color:var(--ink-2); } .tabs button.on{ color:var(--ink); border-bottom-color:var(--accent); font-weight:500; }
@@ -273,7 +277,7 @@ function renderBanner(){
     else if(n.kind==='api'){ parts.push(apiForm(n)); }
     else if(n.kind==='host'){ parts.push(`<div class="item" data-f="host|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}"><span><b>Allow the host</b> <span class="mono">${esc(n.host)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> so the agent may reach it.${(()=>{ const sv=svc(n.service), en=sv&&sv.envs.find(e=>e.name===n.env), all=en?en.secrets.filter(x=>!(x.hosts||[]).length).map(x=>x.name):[]; const now=(n.secrets||[]); return now.length||all.length?`<br><span class="mut">This call sends: <b class="mono">${esc(now.join(', ')||'no secret')}</b>${all.length?` · once allowed, any secret of ${esc(n.env)} may be sent there: <span class="mono">${esc(all.join(', '))}</span>`:''}</span>`:''; })()}</span><button class="go" onclick="allow('${js(n.service)}','${js(n.env)}','${js(n.host)}')">Allow &amp; resume</button><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'host',service:'${js(n.service)}',env:'${js(n.env)}',host:'${js(n.host)}'})">Decline</button></div>`); }
   });
-  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'||p.method==='SQL'||p.method==='WINRM'?` <span class="mono">${esc(p.code.replace(/^(ssh|sql|winrm): /,''))}</span>`:''} <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></span><button class="go" onclick="approve(${num(p.id)},'once')">Approve once</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button></div>`));
+  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span>${p.kind==='plan'?`<b>Approve the plan</b> (${num((p.steps||[]).length)} steps)`:`<b>Approve the call</b>`} <span class="mono">${p.kind==='plan'?'':esc(p.method)+' '}${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>? <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></span><button class="go" onclick="approve(${num(p.id)},'once')">${p.kind==='plan'?'Approve plan':'Approve once'}</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button>${pendDetail(p)}</div>`));
   // Rebuild only when the needs/approvals change (the 3 s poll must never reset a
   // form being filled in); if it must rebuild, carry over what was typed.
   const sig=JSON.stringify([STATE.needs,STATE.pendings,STATE.environments]);
@@ -979,18 +983,25 @@ function exportPostman(){ fetch('/api/export/postman',{headers:H}).then(r=>r.blo
 // Approvals tab: calls waiting now, then the history of every decision. The history
 // shell (filter + search) is built once so polling never wipes what the user typed.
 let APHIST=[], APF={d:'',q:''};
-const APLABEL={once:'Once',session:'This session',duration:'Timed',always:'Always',denied:'Denied',disabled:'Disabled'};
+const APLABEL={once:'Once',session:'This session',duration:'Timed',always:'Always',denied:'Denied',disabled:'Disabled',plan:'Plan · each step once'};
 function renderApprovals(){
   const el=document.getElementById('p-approvals');
   if(!el.querySelector('#ap-hist')) el.innerHTML=`<div id="ap-pend"></div>
     <div class="card"><div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px"><b style="margin-right:auto">History</b>
-      <select id="ap-d" onchange="APF.d=this.value;drawApHist()"><option value="">All decisions</option><option value="active">Always — active</option><option value="always">Always</option><option value="session">This session</option><option value="duration">Timed</option><option value="once">Once</option><option value="denied">Denied</option><option value="disabled">Disabled</option></select>
+      <select id="ap-d" onchange="APF.d=this.value;drawApHist()"><option value="">All decisions</option><option value="active">Always — active</option><option value="always">Always</option><option value="session">This session</option><option value="duration">Timed</option><option value="once">Once</option><option value="plan">Plan</option><option value="denied">Denied</option><option value="disabled">Disabled</option></select>
       <input id="ap-q" placeholder="Search commands — psql, redis-cli, mysql…" style="min-width:260px" oninput="APF.q=this.value;drawApHist()"></div>
       <div id="ap-hist" class="tscroll tall"></div></div>`;
   const pend=STATE.pendings.filter(p=>p.service===CUR), pe=document.getElementById('ap-pend');
   const psig=JSON.stringify(pend); if(pe._sig!==psig){ pe._sig=psig;
-  pe.innerHTML=pend.length?pend.map(p=>`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent wants to run <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></div>
-    <div class="mono" style="margin-bottom:12px;word-break:break-all">${esc(apWhat(p))} <span class="mut">— ${esc(p.service)} / ${esc(p.env)}</span></div>
+  pe.innerHTML=pend.length?pend.map(p=>p.kind==='plan'?`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent's plan: ${num((p.steps||[]).length)} steps <span class="mut">— ${esc(p.service)} / ${esc(p.env)}</span> <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></div>
+    <div style="margin-bottom:12px">${pendDetail(p)}</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      <button class="go" onclick="approve(${num(p.id)},'once')">Approve plan</button><span class="mut" style="font-size:12px">each listed step runs once, within 30 min; anything else still asks</span>
+      <span style="flex:1"></span>
+      <button class="lt" onclick="deny(${num(p.id)})">Deny</button>
+    </div></div>`:`<div class="card banner"><div style="color:var(--warn);font-weight:600;margin-bottom:7px">Agent wants to run <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></div>
+    <div class="mono" style="word-break:break-all">${esc(apWhat(p))} <span class="mut">— ${esc(p.service)} / ${esc(p.env)}</span></div>
+    <div style="margin-bottom:12px">${pendDetail(p)}</div>
     <div class="row" style="gap:6px;flex-wrap:wrap">
       <button class="go" onclick="approve(${num(p.id)},'once')">Allow once</button>
       <button class="lt" onclick="approve(${num(p.id)},'session')">This session</button>
@@ -1002,6 +1013,13 @@ function renderApprovals(){
   api('GET','/api/approvals?service='+encodeURIComponent(CUR||'')).then(h=>{ const sig=JSON.stringify(h); if(sig===APHIST._sig) return; APHIST=h; APHIST._sig=sig; drawApHist(); }).catch(()=>{});
 }
 function apWhat(p){ return p.method==='SSH'?p.code.replace(/^ssh: /,''):p.method+' '+p.url; }
+// pendDetail: the agent's reason, the "built from server output" warning, and the
+// whole request (or a plan's steps), masked by Teapot and escaped here.
+function pendDetail(p){
+  return `<div class="pdet">${p.reason?`<div><span class="mut">Agent's reason:</span> ${esc(p.reason)}</div>`:''}`
+    +(p.from_output?`<div class="fromout">Built from server output — check carefully. Part of this request repeats text a server or API returned to the agent.</div>`:'')
+    +(p.kind==='plan'?`<ol class="reqsteps">${(p.steps||[]).map(s=>`<li><pre class="req">${esc(s)}</pre></li>`).join('')}</ol>`:(p.request?`<pre class="req">${esc(p.request)}</pre>`:''))+`</div>`;
+}
 function apBadge(r){ const c=r.decision==='denied'?'danger':r.decision==='disabled'?'mut':r.decision==='always'?(r.active?'warn':'mut'):'ok';
   const t=(APLABEL[r.decision]||r.decision)+(r.decision==='duration'&&r.minutes?' · '+r.minutes+' min':'')+(r.decision==='always'?(r.active?' · active':' · off'):'');
   return c==='mut'?`<span class="pill" style="white-space:nowrap;background:var(--surface-2);color:var(--mut)">${esc(t)}</span>`:`<span class="pill" style="white-space:nowrap;background:var(--${c}-bg);color:var(--${c})">${esc(t)}</span>`; }
@@ -1012,7 +1030,7 @@ function drawApHist(){
   if(!rows.length){ box.innerHTML=`<div class="mut" style="padding:8px 2px">${APHIST.length?'Nothing matches.':'No decisions yet.'}</div>`; return; }
   box.innerHTML=`<table><thead><tr><th>When</th><th>Request</th><th>User / env</th><th>Decision</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr>
     <td class="mut" style="white-space:nowrap">${r.at&&!r.at.startsWith('0001')?esc(new Date(r.at).toLocaleString()):'earlier'}</td>
-    <td class="mono" style="word-break:break-all">${esc(r.kind==='ssh'||r.kind==='sql'||r.kind==='winrm'?r.action.replace(/^(ssh|sql|winrm): /,''):r.action)}</td>
+    <td class="mono" style="word-break:break-all;white-space:pre-wrap">${esc(r.kind==='ssh'||r.kind==='sql'||r.kind==='winrm'?r.action.replace(/^(ssh|sql|winrm): /,''):r.action)}${r.reason?`<div class="mut" style="font-family:inherit">Reason: ${esc(r.reason)}</div>`:''}</td>
     <td>${esc(r.env)}</td><td>${apBadge(r)}</td>
     <td style="white-space:nowrap">${r.active?`<button class="lt" onclick="disableAlways('${js(r.key)}')">Disable</button>`:''}</td></tr>`).join('')}</tbody></table>`;
 }

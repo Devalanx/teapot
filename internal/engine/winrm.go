@@ -29,6 +29,7 @@ type WinRMRequest struct {
 	Script       string
 	Stdin        string // data for $TeapotStdin; may hold {{secret.NAME}}
 	Timeout      time.Duration
+	Reason       string // the agent's note for the human; not part of the key
 }
 
 // WinRMResult is what the agent gets back.
@@ -157,7 +158,7 @@ func (e *Engine) WinRMExec(ctx context.Context, r WinRMRequest) (*WinRMResult, e
 	cr := e.runConnector(ctx, winrmConnector{run: e.winrm}, connCall{
 		Endpoint: winrmEndpointOf(r.Service, r.Env, w), Env: env, Via: w.Via, DefPort: winrmPort(w),
 		Req:  ConnRequest{Text: r.Script, Stdin: r.Stdin, Timeout: r.Timeout},
-		Code: e.winrmCode(r), Target: target, What: "script",
+		Code: e.winrmCode(r), Target: target, What: "script", Request: e.winrmRequestText(r), Reason: r.Reason,
 	})
 	if cr.Fatal != nil {
 		return nil, cr.Fatal
@@ -221,6 +222,15 @@ func (e *Engine) winrmCode(r WinRMRequest) string {
 	c := "winrm: " + r.Script
 	if r.Stdin != "" {
 		c = fmt.Sprintf("winrm (script %d bytes, stdin %d bytes): %s\nstdin: %s", len(r.Script), len(r.Stdin), r.Script, r.Stdin)
+	}
+	return e.red.Mask(c)
+}
+
+// winrmRequestText is the script and its stdin (template form) for the approval card.
+func (e *Engine) winrmRequestText(r WinRMRequest) string {
+	c := r.Script
+	if r.Stdin != "" {
+		c += "\n--- stdin ($TeapotStdin) ---\n" + r.Stdin
 	}
 	return e.red.Mask(c)
 }

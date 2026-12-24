@@ -30,12 +30,16 @@ type Page struct {
 	Untrusted  bool   `json:"untrusted"`
 }
 
-// page returns the preview of s and, when s is longer, a handle to the rest.
+// page returns the preview of s and, when s is longer, a handle to the rest. The
+// preview goes to the agent, so it enters the output ring.
 func (e *Engine) page(s string) (string, string) {
 	if len(s) <= e.maxPreview {
+		e.remember(s)
 		return s, ""
 	}
-	return s[:runeCut(s, e.maxPreview)], e.stash(s)
+	p := s[:runeCut(s, e.maxPreview)]
+	e.remember(p)
+	return p, e.stash(s)
 }
 
 // stash keeps s for result_read. Old and excess entries are evicted.
@@ -83,6 +87,7 @@ func (e *Engine) ReadResult(handle string, offset, limit int) (Page, error) {
 	if !p.EOF {
 		p.NextOffset = end
 	}
+	e.remember(p.Data)
 	return p, nil
 }
 

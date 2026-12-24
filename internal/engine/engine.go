@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -91,6 +92,9 @@ type Engine struct {
 
 	resMu   sync.Mutex
 	results map[string]result // paged outputs, see results.go
+
+	outMu   sync.Mutex
+	outRing string // recent output returned to the agent, see outring.go
 
 	needMu     sync.Mutex
 	needs      []Need
@@ -612,6 +616,31 @@ type CallRequest struct {
 	IsAuth       bool
 	TokenField   string
 	ExpiresField string
+	// Reason is the agent's note for the human, shown on an approval card. It is
+	// not part of the approval key.
+	Reason string
+}
+
+// httpRequestText is the whole request as the human sees it on an approval card:
+// method, full URL, headers, where each secret is injected (by name), and body. Masked.
+func (e *Engine) httpRequestText(r CallRequest) string {
+	var b strings.Builder
+	b.WriteString(strings.ToUpper(r.Method) + " " + r.URL + "\n")
+	keys := make([]string, 0, len(r.Headers))
+	for k := range r.Headers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		b.WriteString(k + ": " + r.Headers[k] + "\n")
+	}
+	for _, in := range r.Injections {
+		fmt.Fprintf(&b, "[Teapot adds secret %s as %s %s]\n", in.Secret, in.Mode, in.Key)
+	}
+	if r.Body != "" {
+		b.WriteString("\n" + r.Body)
+	}
+	return e.red.Mask(strings.TrimRight(b.String(), "\n"))
 }
 
 // CallResult is the redacted outcome. Decision is allow/ask/deny; on allow the call
@@ -851,7 +880,8 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	case policy.AskHuman:
 		key := httpApprovalCode(r)
 		if !e.consumeApproval(r.Service, r.Env, key) {
-			pid := e.recordPending(r, host, key)
+			pid := e.recordPending(Pending{Code: r.Code, Service: r.Service, Env: r.Env, Method: r.Method, URL: r.URL,
+				Host: host, Reason: r.Reason, Request: e.httpRequestText(r), key: key})
 			approved, denied := e.waitApproval(ctx, r.Service, r.Env, key, pid)
 			if denied {
 				return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the user denied this call"}, false), nil, nil
@@ -996,6 +1026,7 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	if len(body) > e.maxPreview {
 		body = body[:e.maxPreview]
 	}
+	e.remember(body)
 	res := &CallResult{
 		Decision: "allow", Status: resp.Status, Host: host,
 		Headers: e.maskHeaders(resp.Headers), Body: body,

@@ -28,6 +28,7 @@ type SSHFile struct {
 	Cwd     string
 	Sudo    bool
 	Timeout time.Duration
+	Reason  string // the agent's note on the approval card
 
 	// Upload only. Content may hold {{secret.NAME}} (e.g. a config file with a
 	// password); Base64 content is written as raw bytes, without secret resolution.
@@ -64,7 +65,7 @@ func (e *Engine) SSHUpload(ctx context.Context, f SSHFile) (*SSHResult, error) {
 	w := policy.Write
 	res, err := e.SSHExec(ctx, SSHRequest{
 		Service: f.Service, Env: f.Env, Host: f.Host, User: f.User, Command: cmd, Stdin: stdin, Sudo: f.Sudo, Cwd: f.Cwd, Timeout: f.Timeout,
-		effect: &w, rawStdin: f.Base64, stdinLabel: label, tool: "ssh_upload",
+		Reason: f.Reason, effect: &w, rawStdin: f.Base64, stdinLabel: label, tool: "ssh_upload",
 	})
 	if err == nil && res.ExitCode != nil && *res.ExitCode == 0 {
 		res.Message = joinMsg(res.Message, fmt.Sprintf("wrote %s (%d bytes)", f.Path, len(stdin)))

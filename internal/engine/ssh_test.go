@@ -358,7 +358,7 @@ func TestSSHSudo(t *testing.T) {
 func TestSSHSudoMissingPasswordAsksHuman(t *testing.T) {
 	e, _ := sshEngine(t, policy.Open)
 	e.SetSecret("web", "prod", SSHKeyName, string(mustKey(t)))
-	e.Approve(e.recordPending(CallRequest{Code: "ssh(sudo): id", Service: "web", Env: "prod"}, "", "ssh(sudo): id"), "always", 0)
+	e.Approve(e.recordPending(Pending{Code: "ssh(sudo): id", Service: "web", Env: "prod", key: "ssh(sudo): id"}), "always", 0)
 	res, _ := e.SSHExec(context.Background(), SSHRequest{Service: "web", Env: "prod", Command: "id", Sudo: true})
 	found := false
 	for _, n := range e.Needs() {

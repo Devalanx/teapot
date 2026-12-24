@@ -30,6 +30,7 @@ type SSHCopy struct {
 	Mode               string // upload: octal permissions for the remote file
 	Overwrite          bool   // download: replace an existing local file
 	Timeout            time.Duration
+	Reason             string // the agent's note on the approval card
 }
 
 // SSHCopy runs a copy through the same gate as commands. Uploads are writes.
@@ -50,7 +51,7 @@ func (e *Engine) SSHCopy(ctx context.Context, c SSHCopy) (*SSHResult, error) {
 		c.Timeout = defaultCopyTimeout
 	}
 	r := SSHRequest{Service: c.Service, Env: c.Env, Host: c.Host, User: c.User, Sudo: c.Sudo, Cwd: c.Cwd,
-		Timeout: c.Timeout, maxTimeout: maxCopyTimeout, rawStdin: true, tool: "ssh_copy"}
+		Timeout: c.Timeout, Reason: c.Reason, maxTimeout: maxCopyTimeout, rawStdin: true, tool: "ssh_copy"}
 	p := shQuote(c.Remote)
 
 	switch c.Direction {

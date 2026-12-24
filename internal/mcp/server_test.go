@@ -256,3 +256,37 @@ func TestCallDescriptionHTTPRules(t *testing.T) {
 	}
 	t.Fatal("call not listed")
 }
+
+// A plan over MCP: steps decode exactly like the real tools, the approved step then
+// runs without asking, and a step with an unknown argument is refused.
+func TestPlanOverMCP(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	defer srv.Close()
+	eng := testEngine(t)
+	u, _ := url.Parse(srv.URL)
+	eng.SetEnv("api", "prod", []string{u.Hostname()}, policy.Ask)
+	cs, ctx := connect(t, eng)
+	args := map[string]any{"code": "x", "method": "POST", "url": srv.URL + "/x", "body": "b", "reason": "step reason"}
+	res, err := cs.CallTool(ctx, &msdk.CallToolParams{Name: "plan", Arguments: map[string]any{
+		"service": "api", "env": "prod", "reason": "deploy", "steps": []map[string]any{{"tool": "call", "args": args}},
+	}})
+	if err != nil || res.IsError {
+		t.Fatalf("plan: %v %+v", err, res)
+	}
+	p := eng.Pendings()
+	if len(p) != 1 || p[0].Kind != "plan" || p[0].Reason != "deploy" {
+		t.Fatalf("plan card: %+v", p)
+	}
+	eng.Approve(p[0].ID, "once", 0)
+	args["service"], args["env"] = "api", "prod"
+	res, err = cs.CallTool(ctx, &msdk.CallToolParams{Name: "call", Arguments: args})
+	if err != nil || res.IsError || !strings.HasPrefix(res.Content[0].(*msdk.TextContent).Text, "allow") {
+		t.Fatalf("planned call must run: %v %+v", err, res)
+	}
+	res, _ = cs.CallTool(ctx, &msdk.CallToolParams{Name: "plan", Arguments: map[string]any{
+		"service": "api", "env": "prod", "steps": []map[string]any{{"tool": "call", "args": map[string]any{"code": "x", "urll": "x"}}},
+	}})
+	if res == nil || !res.IsError {
+		t.Fatalf("unknown step argument must be refused: %+v", res)
+	}
+}

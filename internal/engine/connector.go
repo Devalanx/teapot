@@ -94,6 +94,8 @@ type connCall struct {
 	Code     string // masked exact request
 	Target   string // shown to the human
 	What     string // "query", "script"
+	Request  string // the whole request (masked) for the approval card
+	Reason   string // the agent's note for the human
 }
 
 // connResult: Fatal when the request itself is invalid (returned to the agent as
@@ -144,7 +146,7 @@ func (e *Engine) runConnector(ctx context.Context, c Connector, call connCall) c
 		}
 	}
 	g := gateCall{Kind: c.Kind(), Service: svc, Env: env, Code: call.Code, Target: call.Target, What: call.What,
-		Access: call.Env.Access, Effect: cl.Effect, Refs: refs, AgentRefs: refs, TouchesCreds: cl.TouchesCreds, AlwaysAsk: cl.AlwaysAsk}
+		Request: call.Request, Reason: call.Reason, Access: call.Env.Access, Effect: cl.Effect, Refs: refs, AgentRefs: refs, TouchesCreds: cl.TouchesCreds, AlwaysAsk: cl.AlwaysAsk}
 	if s := e.gateApprove(ctx, g); s != nil {
 		return connResult{Stop: s}
 	}

@@ -285,11 +285,12 @@ type ApprovalRecord struct {
 	Key      string    `json:"key"` // the grant key (service\x00env\x00exact-request)
 	Service  string    `json:"service"`
 	Env      string    `json:"env"`
-	Kind     string    `json:"kind"`   // ssh | api
+	Kind     string    `json:"kind"`   // ssh | sql | winrm | api | plan
 	Action   string    `json:"action"` // the command, or METHOD URL (secrets masked)
 	Host     string    `json:"host"`
 	Decision string    `json:"decision"` // once | session | duration | always | denied | disabled
 	Minutes  int       `json:"minutes,omitempty"`
+	Reason   string    `json:"reason,omitempty"` // the agent's stated reason, as shown on the card
 	At       time.Time `json:"at"`
 }
 

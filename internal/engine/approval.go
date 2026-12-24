@@ -14,16 +14,24 @@ import (
 
 // Pending is a gated ("ask") call waiting for the human to approve or deny.
 type Pending struct {
-	ID      int64     `json:"id"`
-	Code    string    `json:"code"`
-	Service string    `json:"service"`
-	Env     string    `json:"env"`
-	Method  string    `json:"method"`
-	URL     string    `json:"url"`
-	Host    string    `json:"host"`
-	At      time.Time `json:"at"`
-	Expires time.Time `json:"expires"` // after this the request is dropped; the agent must ask again
-	key     string    // approval key code: the exact request the human sees (see httpApprovalCode)
+	ID      int64    `json:"id"`
+	Kind    string   `json:"kind,omitempty"` // "plan" for a plan; "" for one call
+	Code    string   `json:"code"`
+	Service string   `json:"service"`
+	Env     string   `json:"env"`
+	Method  string   `json:"method"`
+	URL     string   `json:"url"`
+	Host    string   `json:"host"`
+	Reason  string   `json:"reason,omitempty"`  // the agent's stated reason (not part of the key)
+	Request string   `json:"request,omitempty"` // the whole request, masked and capped
+	Steps   []string `json:"steps,omitempty"`   // a plan's steps, each masked like Request
+	// FromOutput: the request reuses text Teapot returned to the agent from a server
+	// or API (see outring.go), so the human should check it carefully.
+	FromOutput bool      `json:"from_output,omitempty"`
+	At         time.Time `json:"at"`
+	Expires    time.Time `json:"expires"` // after this the request is dropped; the agent must ask again
+	key        string    // approval key code: the exact request the human sees (see httpApprovalCode)
+	planKeys   []string  // a plan's step keys, granted one-shot on approval
 }
 
 // httpApprovalCode binds an approval to the exact HTTP request the human saw: the
@@ -66,31 +74,37 @@ func approvalKey(service, env, code string) string {
 
 // recordPending stores a pending approval (deduped by service+env+key) and
 // notifies the front end via OnNeed so the console can open. Returns the pending id.
-// key is what consumeApproval will be asked about for this exact request.
-func (e *Engine) recordPending(r CallRequest, host, key string) int64 {
+// p.key is what consumeApproval will be asked about for this exact request;
+// p.Request (the full masked request) is checked against recent output, then capped.
+func (e *Engine) recordPending(p Pending) int64 {
+	p.FromOutput = e.fromOutput(p.Request)
+	p.Request = capText(p.Request)
 	e.pendMu.Lock()
 	e.pruneExpiredLocked()
-	for _, p := range e.pendings {
-		if p.Service == r.Service && p.Env == r.Env && p.key == key {
+	for _, q := range e.pendings {
+		if q.Service == p.Service && q.Env == p.Env && q.key == p.key {
 			e.pendMu.Unlock() // already shown to the user: don't bring the window up again
-			return p.ID
+			return q.ID
 		}
 	}
 	e.pendNextID++
-	id := e.pendNextID
-	e.pendings = append(e.pendings, Pending{
-		ID: id, Code: r.Code, Service: r.Service, Env: r.Env,
-		Method: r.Method, URL: r.URL, Host: host, At: e.now(), Expires: e.now().Add(e.pendingTTL()), key: key,
-	})
+	p.ID, p.At, p.Expires = e.pendNextID, e.now(), e.now().Add(e.pendingTTL())
+	e.pendings = append(e.pendings, p)
 	e.pendMu.Unlock()
-	e.notifyApproval(r)
-	return id
+	if e.onNeed != nil {
+		e.onNeed(Need{Kind: "approval", Service: p.Service, Env: p.Env, Code: p.Code})
+	}
+	return p.ID
 }
 
-func (e *Engine) notifyApproval(r CallRequest) {
-	if e.onNeed != nil {
-		e.onNeed(Need{Kind: "approval", Service: r.Service, Env: r.Env, Code: r.Code})
+// maxRequestText caps the request text shown on an approval card.
+const maxRequestText = 4 << 10
+
+func capText(s string) string {
+	if len(s) <= maxRequestText {
+		return s
 	}
+	return s[:runeCut(s, maxRequestText)] + fmt.Sprintf("\n… (%d bytes in all)", len(s))
 }
 
 // minPendingTTL keeps a request on screen when nothing waits on it (CLI, tests).
@@ -138,11 +152,13 @@ func (e *Engine) Pendings() []Pending {
 	return append([]Pending(nil), e.pendings...)
 }
 
-// grant is a standing approval. keep=false is one-shot (consumed on first use);
-// keep=true survives use. A non-zero until bounds it in time.
+// grant is a standing approval. keep=false is one-shot: consumed on first use, or
+// after uses uses when a plan lists the same step more than once. keep=true
+// survives use. A non-zero until bounds it in time.
 type grant struct {
 	keep  bool
 	until time.Time
+	uses  int
 }
 
 // Approve grants an approval for the pending call's code+env and removes it from the
@@ -155,6 +171,12 @@ func (e *Engine) Approve(id int64, scope string, minutes int) bool {
 	for i, p := range e.pendings {
 		if p.ID == id {
 			k := approvalKey(p.Service, p.Env, p.key)
+			if p.Kind == "plan" { // a plan's only scope: each step once, for planTTL
+				e.grantPlanLocked(p)
+				e.recordDecision(p, "plan", 0)
+				e.pendings = append(e.pendings[:i], e.pendings[i+1:]...)
+				return true
+			}
 			switch scope {
 			case "session":
 				e.approved[k] = grant{keep: true}
@@ -195,7 +217,10 @@ func (e *Engine) Deny(id int64) bool {
 // recordDecision keeps the human's decision in the approval history.
 func (e *Engine) recordDecision(p Pending, decision string, minutes int) {
 	kind, action := "api", p.Method+" "+e.red.Mask(p.URL)
-	if connectorMethod(p.Method) {
+	switch {
+	case p.Kind == "plan":
+		kind, action = "plan", strings.Join(p.Steps, "\n") // already masked
+	case connectorMethod(p.Method):
 		kind, action = strings.ToLower(p.Method), p.Code // already masked: the request as the human saw it
 	}
 	if decision != "duration" {
@@ -203,7 +228,7 @@ func (e *Engine) recordDecision(p Pending, decision string, minutes int) {
 	}
 	_ = e.store.AddApprovalRecord(store.ApprovalRecord{
 		Key: approvalKey(p.Service, p.Env, p.key), Service: p.Service, Env: p.Env, Kind: kind,
-		Action: action, Host: p.Host, Decision: decision, Minutes: minutes, At: e.now(),
+		Action: action, Host: p.Host, Decision: decision, Minutes: minutes, Reason: p.Reason, At: e.now(),
 	})
 	verdict := "approved"
 	if decision == "denied" {
@@ -287,7 +312,12 @@ func (e *Engine) consumeApproval(service, env, code string) bool {
 		if !g.until.IsZero() && !e.now().Before(g.until) {
 			delete(e.approved, k) // expired
 		} else {
-			if !g.keep {
+			switch {
+			case g.keep:
+			case g.uses > 1:
+				g.uses--
+				e.approved[k] = g
+			default:
 				delete(e.approved, k)
 			}
 			return true

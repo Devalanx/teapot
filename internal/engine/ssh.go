@@ -70,6 +70,8 @@ type SSHRequest struct {
 	// service/env: a known target with that address is used; otherwise the
 	// human is asked to set it up (service defaults to the host, env "default").
 	Host string
+	// Reason is the agent's note for the human on an approval card; not part of the key.
+	Reason string
 
 	// Set by internal callers (upload/download), never by the agent.
 	effect     *policy.Effect // overrides command classification
@@ -261,7 +263,7 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 	}
 	g := gateCall{
 		Kind: "ssh", Service: r.Service, Env: r.Env, Code: e.sshCode(r), Target: target, What: "command",
-		Access: env.Access, Effect: effect, Refs: refs, AgentRefs: stdinRefs,
+		Request: e.sshRequestText(r), Reason: r.Reason, Access: env.Access, Effect: effect, Refs: refs, AgentRefs: stdinRefs,
 		TouchesCreds: policy.TouchesCredentials(r.Command), AlwaysAsk: r.alwaysAsk, ForceAsk: r.forceAsk,
 	}
 	stop := func(s *gateStop) *SSHResult {
@@ -517,6 +519,27 @@ func rawSSHCode(r SSHRequest) string {
 		c += " <<< " + r.Stdin // template form: {{secret.X}}, not the value
 	}
 	return c
+}
+
+// sshRequestText is the command and its whole stdin (template form) for the
+// approval card; the key (sshCode) shortens a long stdin to a digest.
+func (e *Engine) sshRequestText(r SSHRequest) string {
+	c := r.Command
+	if r.Cwd != "" {
+		c = "[in " + r.Cwd + "] " + c
+	}
+	if r.Sudo {
+		c = "[as root] " + c
+	}
+	switch {
+	case r.stdinLabel != "":
+		c += "\n--- stdin ---\n" + r.stdinLabel
+	case r.rawStdin && r.Stdin != "":
+		c += fmt.Sprintf("\n--- stdin ---\n(%d bytes, binary)", len(r.Stdin))
+	case r.Stdin != "":
+		c += "\n--- stdin ---\n" + r.Stdin
+	}
+	return e.red.Mask(c)
 }
 
 // sudoSecretName picks the sudo password: SUDO_PASSWORD, else SSH_PASSWORD (often
