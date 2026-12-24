@@ -20,9 +20,16 @@ import (
 
 func testServer(t *testing.T) (*Server, *httptest.Server, *engine.Engine) {
 	t.Helper()
+	return testServerWith(t, engine.Config{})
+}
+
+// testServerWith is testServer with extra engine settings (e.g. a fake SQL runner).
+func testServerWith(t *testing.T, cfg engine.Config) (*Server, *httptest.Server, *engine.Engine) {
+	t.Helper()
 	red := redact.New()
 	v, _ := vault.Open(&vault.MemPersister{}, "pw", red)
-	eng := engine.New(engine.Config{Store: store.NewMemory(), Vault: v, Redactor: red, Executor: httpexec.New()})
+	cfg.Store, cfg.Vault, cfg.Redactor, cfg.Executor = store.NewMemory(), v, red, httpexec.New()
+	eng := engine.New(cfg)
 	s := New(eng)
 	ts := httptest.NewServer(s.mux)
 	t.Cleanup(ts.Close)

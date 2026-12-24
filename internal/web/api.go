@@ -40,7 +40,22 @@ type envDTO struct {
 	SSH      string              `json:"ssh,omitempty"`   // user@host:port for an SSH target
 	Via      string              `json:"via,omitempty"`   // jump host "service/env"
 	Login    *engine.SSHUserInfo `json:"login,omitempty"` // SSH login details (no secret values)
+	DB       *dbDTO              `json:"db,omitempty"`    // database login (no secret values)
 	Secrets  []secretDTO         `json:"secrets"`
+}
+
+// dbDTO is a database login for the console. The certificate pin and CA are
+// public; passwords and client keys never leave the vault.
+type dbDTO struct {
+	Engine   string   `json:"engine"`
+	Addr     string   `json:"addr"`
+	Database string   `json:"database,omitempty"`
+	User     string   `json:"user"`
+	Login    string   `json:"login,omitempty"`
+	TLS      string   `json:"tls"`
+	CertPin  string   `json:"cert_pin,omitempty"`
+	CA       string   `json:"ca,omitempty"`
+	ReadOnly []string `json:"read_only,omitempty"`
 }
 type secretDTO struct {
 	Name     string `json:"name"`
@@ -92,6 +107,13 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 				}
 				if u, ok := s.eng.SSHUser(svc.Name, name); ok {
 					ed.Login = &u
+				}
+			}
+			if db := ev.DB; db != nil {
+				ed.DB = &dbDTO{Engine: db.Engine, Addr: db.Addr, Database: db.Database, User: db.User, Login: db.Login,
+					TLS: db.TLS, CertPin: db.CertPin, CA: db.CA, ReadOnly: db.ReadOnly}
+				if db.Via != nil {
+					ed.Via = db.Via.String()
 				}
 			}
 			sd.Envs = append(sd.Envs, ed)

@@ -92,9 +92,9 @@
   th{ text-align:left; font-weight:500; font-size:11px; letter-spacing:.02em; text-transform:uppercase; color:var(--mut); padding:6px 8px; }
   td{ padding:9px 8px; border-top:1px solid var(--line); vertical-align:middle; }
   button:disabled{ opacity:.45; cursor:not-allowed; }
-  input,select{ font:inherit; font-size:13px; padding:7px 10px; border:1px solid var(--line-2); border-radius:var(--radius-sm); background:var(--surface); color:var(--ink); }
-  input:focus,select:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-bg); }
-  input::placeholder{ color:var(--mut); }
+  input,select,textarea{ font:inherit; font-size:13px; padding:7px 10px; border:1px solid var(--line-2); border-radius:var(--radius-sm); background:var(--surface); color:var(--ink); }
+  input:focus,select:focus,textarea:focus{ outline:none; border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-bg); }
+  input::placeholder,textarea::placeholder{ color:var(--mut); }
   button.go{ background:var(--accent); color:#fff; border:0; padding:8px 14px; border-radius:var(--radius-sm); cursor:pointer; font-size:13px; font-weight:500; }
   button.go:hover{ filter:brightness(1.06); } button.go:active{ transform:scale(.98); }
   button.lt{ background:var(--surface); border:1px solid var(--line-2); color:var(--ink-2); padding:7px 12px; border-radius:var(--radius-sm); cursor:pointer; font-size:12.5px; }
@@ -125,6 +125,7 @@
     <div class="railtop"><input id="q" type="search" placeholder="Search…" oninput="renderRail()" aria-label="Search services"><button class="go newbtn" onclick="newMenu(event)">+ New</button></div>
     <div id="newmenu" class="menu" style="display:none">
       <div class="mi" onclick="newSSH()"><b>SSH server</b><span class="mut">log in to a machine — commands, files</span></div>
+      <div class="mi" onclick="newSQL()"><b>Database</b><span class="mut">Postgres, MySQL or SQL Server — queries</span></div>
       <div class="mi" onclick="newAPIAsk()"><b>API</b><span class="mut">call an HTTP service with a key or token</span></div>
       <div id="newapi" style="display:none;gap:6px;padding:6px 8px 4px"><input id="newapiname" placeholder="API name, e.g. stripe" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter')newAPI()"><button class="go" style="padding:6px 10px" onclick="newAPI()">Create</button></div>
     </div>
@@ -180,9 +181,9 @@ let TOKEN = '';
   try{ if(TOKEN) sessionStorage.setItem('tp-token',TOKEN); else TOKEN=sessionStorage.getItem('tp-token')||''; }catch(e){}
 })();
 let ENVS = ['local','dev','stg','prod'];
-const NOREVEAL = ['SSH_KEY','SSH_KEY_PASSPHRASE']; // private keys are used, never shown
+const NOREVEAL = ['SSH_KEY','SSH_KEY_PASSPHRASE','DB_CLIENT_KEY']; // private keys are used, never shown
 // columns = the current service's envs (an SSH server may have just "default")
-function setEnvs(){ const s=svc(CUR); const list=(s&&s.kind==='ssh') ? s.envs.filter(e=>e.ssh) : (s?s.envs:[]); ENVS = list.length ? list.map(e=>e.name) : ['local','dev','stg','prod']; } // SSH servers: one column per login user
+function setEnvs(){ const s=svc(CUR); const list=(s&&s.kind==='ssh') ? s.envs.filter(e=>e.ssh) : (s&&s.kind==='sql') ? s.envs.filter(e=>e.db) : (s?s.envs:[]); ENVS = list.length ? list.map(e=>e.name) : ['local','dev','stg','prod']; } // SSH servers: one column per login user
 let FOCUS = null, focusDone = false;
 HASH.slice(1).forEach(p=>{ if(p.startsWith('focus=')){ const v=p.slice(6).split('|').map(decodeURIComponent); FOCUS={kind:v[0],service:v[1],env:v[2],detail:v[3]}; }});
 let STATE = {services:[],needs:[],pendings:[]}, CUR = null, ACTS = [], TABNAME = (FOCUS&&FOCUS.kind==='approval')?'approvals':'secrets';
@@ -212,6 +213,7 @@ async function load(){
 // resource kinds: collapsible sections with an icon and a count.
 const KINDS=[
   {k:'ssh', label:'SSH servers', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>'},
+  {k:'sql', label:'Databases', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>'},
   {k:'api', label:'APIs', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>'},
   {k:'new', label:'Not set up', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 3"><circle cx="12" cy="12" r="9"/></svg>'},
 ];
@@ -219,10 +221,10 @@ const CHEV='<svg class="chev" width="11" height="11" viewBox="0 0 24 24" fill="n
 function closedGroups(){ try{ return JSON.parse(localStorage.getItem('teapot.closed')||'[]'); }catch(e){ return []; } }
 function toggleGroup(k){ let c=closedGroups(); c=c.includes(k)?c.filter(x=>x!==k):[...c,k]; try{ localStorage.setItem('teapot.closed',JSON.stringify(c)); }catch(e){} renderRail(); }
 function svcMatches(s,q){ if(!q) return true; q=q.toLowerCase();
-  return [s.name,s.detail,s.environment,...s.envs.map(e=>e.ssh||''),...s.envs.flatMap(e=>e.hosts||[])].some(x=>(x||'').toLowerCase().includes(q)); }
+  return [s.name,s.detail,s.environment,...s.envs.map(e=>e.ssh||''),...s.envs.map(e=>e.db?e.db.addr+' '+e.db.user:''),...s.envs.flatMap(e=>e.hosts||[])].some(x=>(x||'').toLowerCase().includes(q)); }
 function renderRail(){
   const closed=closedGroups(), q=(document.getElementById('q')||{}).value||'';
-  const row=s=>`<div class="svc ${s.name===CUR?'on':''}" onclick="pick('${js(s.name)}')" title="${esc(s.detail||'')}"><span class="ico">${(KINDS.find(x=>x.k===s.kind)||KINDS[2]).ico}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(s.name)}${s.environment?`<span class="envpill">${esc(s.environment)}</span>`:''}${s.also_api?' <span class="mut" style="font-size:11px">+ API</span>':''}<span class="sub">${esc(s.detail||'')}</span></span><span class="x" title="delete service" style="color:var(--mut);padding:0 2px;font-size:11px" onclick="event.stopPropagation();delService('${js(s.name)}')">${XMARK}</span></div>`;
+  const row=s=>`<div class="svc ${s.name===CUR?'on':''}" onclick="pick('${js(s.name)}')" title="${esc(s.detail||'')}"><span class="ico">${(KINDS.find(x=>x.k===s.kind)||KINDS.find(x=>x.k==='new')).ico}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(s.name)}${s.environment?`<span class="envpill">${esc(s.environment)}</span>`:''}${s.also_api?' <span class="mut" style="font-size:11px">+ API</span>':''}<span class="sub">${esc(s.detail||'')}</span></span><span class="x" title="delete service" style="color:var(--mut);padding:0 2px;font-size:11px" onclick="event.stopPropagation();delService('${js(s.name)}')">${XMARK}</span></div>`;
   const items = KINDS.map(g=>{ const list=STATE.services.filter(s=>(s.kind||'new')===g.k && svcMatches(s,q)); if(!list.length) return '';
       return `<div class="grp ${!q&&closed.includes(g.k)?'closed':''}"><div class="grp-h" onclick="toggleGroup('${js(g.k)}')">${CHEV}<span>${g.label}</span><span class="cnt">${list.length}</span></div><div class="grp-b">${list.map(row).join('')}</div></div>`; }).join('')
     || `<div class="mut" style="padding:8px 10px">${q?'nothing matches':'none yet — click + New'}</div>`;
@@ -238,6 +240,10 @@ function renderHead(){
     const users=s.envs.filter(e=>e.ssh), addr=users.length?users[0].ssh.split('@').slice(1).join('@'):'';
     document.getElementById('svchead').innerHTML = `<span style="font-size:18px;font-weight:600">${esc(CUR)}</span>${s.environment?`<span class="envpill" style="font-size:11.5px;padding:1px 8px">${esc(s.environment)}</span>`:''} &nbsp;<span class="mut mono" style="font-size:12.5px">${esc(addr)}</span> <span class="mut" style="font-size:12.5px">· ${users.length} user${users.length===1?'':'s'}</span>`;
     return; }
+  if(s.kind==='sql'){ // database: name, environment, engine://addr/db, logins
+    const logins=s.envs.filter(e=>e.db), d=logins.length?logins[0].db:{};
+    document.getElementById('svchead').innerHTML = `<span style="font-size:18px;font-weight:600">${esc(CUR)}</span>${s.environment?`<span class="envpill" style="font-size:11.5px;padding:1px 8px">${esc(s.environment)}</span>`:''} &nbsp;<span class="mut mono" style="font-size:12.5px">${esc(d.engine+'://'+d.addr+'/'+(d.database||''))}</span> <span class="mut" style="font-size:12.5px">· ${logins.length} login${logins.length===1?'':'s'}</span>`;
+    return; }
   document.getElementById('svchead').innerHTML = `<span style="font-size:18px;font-weight:600">${esc(CUR)}</span> &nbsp;<span class="mut" style="font-size:13px">${a}</span>`;
 }
 function renderBanner(){
@@ -246,10 +252,11 @@ function renderBanner(){
     if(n.kind==='secret'){ const id=niId(n.service,n.env,n.secret);
       parts.push(`<div class="item" data-f="secret|${esc(n.service)}|${esc(n.env)}|${esc(n.secret)}"><span><b>Enter the secret</b> <span class="mono">${esc(n.secret)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> — paste its value to unblock the agent.</span>${n.secret==='SSH_KEY'?`<textarea id="${id}" rows="3" placeholder="paste the private key (PEM)" style="flex:1;min-width:170px;font:12px monospace"></textarea>`:`<input id="${id}" type="password" placeholder="paste ${esc(n.secret)} value" style="flex:1;min-width:170px">`}<button class="go" onclick="saveNeed('${js(n.service)}','${js(n.env)}','${js(n.secret)}','${js(id)}')">Save &amp; resume</button><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'secret',service:'${js(n.service)}',env:'${js(n.env)}',secret:'${js(n.secret)}'})">Decline</button></div>`); }
     else if(n.kind==='ssh'){ parts.push(sshForm(n)); }
+    else if(n.kind==='sql'){ parts.push(sqlForm(n)); }
     else if(n.kind==='api'){ parts.push(apiForm(n)); }
     else if(n.kind==='host'){ parts.push(`<div class="item" data-f="host|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}"><span><b>Allow the host</b> <span class="mono">${esc(n.host)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> so the agent may reach it.${(()=>{ const sv=svc(n.service), en=sv&&sv.envs.find(e=>e.name===n.env), all=en?en.secrets.map(x=>x.name):[]; const now=(n.secrets||[]); return now.length||all.length?`<br><span class="mut">This call sends: <b class="mono">${esc(now.join(', ')||'no secret')}</b>${all.length?` · once allowed, any secret of ${esc(n.env)} may be sent there: <span class="mono">${esc(all.join(', '))}</span>`:''}</span>`:''; })()}</span><button class="go" onclick="allow('${js(n.service)}','${js(n.env)}','${js(n.host)}')">Allow &amp; resume</button><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'host',service:'${js(n.service)}',env:'${js(n.env)}',host:'${js(n.host)}'})">Decline</button></div>`); }
   });
-  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'?` <span class="mono">${esc(p.code.replace(/^ssh: /,''))}</span>`:''} <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></span><button class="go" onclick="approve(${num(p.id)},'once')">Approve once</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button></div>`));
+  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'||p.method==='SQL'?` <span class="mono">${esc(p.code.replace(/^(ssh|sql): /,''))}</span>`:''} <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></span><button class="go" onclick="approve(${num(p.id)},'once')">Approve once</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button></div>`));
   // Rebuild only when the needs/approvals change (the 3 s poll must never reset a
   // form being filled in); if it must rebuild, carry over what was typed.
   const sig=JSON.stringify([STATE.needs,STATE.pendings,STATE.environments]);
@@ -260,6 +267,7 @@ function renderBanner(){
     STATE.needs.filter(n=>n.kind==='ssh').forEach(n=>sshLoadKeys(niId(n.service,n.env,'ssh'), true));
     for(const id in kept){ const f=document.getElementById(id); if(!f) continue; if('c' in kept[id]) f.checked=kept[id].c; else f.value=kept[id].v; }
     STATE.needs.filter(n=>n.kind==='api').forEach(n=>apiMode(niId(n.service,n.env,'api')));
+    STATE.needs.filter(n=>n.kind==='sql').forEach(n=>sqlLogin(niId(n.service,n.env,'sql')));
     el.querySelectorAll('[data-for-input]').forEach(b=>{ const h=document.getElementById(b.dataset.forInput); if(h) setPick(b.id,h.value); }); }
   applyFocus();
 }
@@ -467,6 +475,99 @@ async function sshSave(id){
   CUR=body.service; toast(mode==='need'?body.service+' saved — the agent continues':body.service+' saved'); load();
 }
 
+// ---- SQL setup form -----------------------------------------------------------
+// Connection → Login → Trust → Environment & access → Rules. Used for the agent's
+// "sql" need (banner), "+ New → Database", "+ Add login" and "Edit" (modal).
+const DBPORT={postgres:'5432',mysql:'3306',sqlserver:'1433'};
+function sqlForm(n){
+  const mode=n.mode||'need', modal=mode!=='need', id=modal?'m-sql':niId(n.service,n.env,'sql'), db=n.db||{}, editing=mode==='edit';
+  const hp=splitHost(n.host||db.addr||''), eng=n.engine||db.engine||'postgres';
+  const curEnv=n.environment||(svc(n.service)||{}).environment||'';
+  if(!n.access && curEnv && !editing) n.access=envAccess(curEnv,'sql');
+  const acc=n.access||'ask', tls=db.tls||'verify-full';
+  const title = mode==='need' ? `<b>Set up a database login</b> — the agent wants to query <span class="mono">${esc(n.host||n.service)}</span>${n.user?` as <span class="mono">${esc(n.user)}</span>`:''}. Teapot logs in for it; it never sees the password.`
+    : editing ? `<b>Edit login</b> <span class="mono">${esc(db.user)}</span> on <span class="mono">${esc(n.service)}</span> — leave the password empty to keep it.`
+    : mode==='add' ? `<b>Add a login</b> to <span class="mono">${esc(n.service)}</span> — each login has its own password and access level.`
+    : '<b>New database</b> — Teapot logs in for the agent; the agent never sees the password.';
+  const opt=(vals,cur)=>vals.map(([v,l])=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(l)}</option>`).join('');
+  const row=(label,html,cls)=>`<span class="mut${cls?' '+cls:''}">${label}</span>${html}`;
+  return `<div class="item" data-f="sql|${esc(n.service)}|${esc(n.env||'')}|${esc(n.host||'')}" data-mode="${mode}" data-env="${esc(editing?n.env:'')}" style="display:block">
+  <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="lt" title="Decline — the agent is told you refused and won't ask again for 30 minutes" onclick="dismissNeed({kind:'sql',service:'${js(n.service)}',env:'${js(n.env||'')}',host:'${js(n.host||'')}'})">Decline</button>`:''}</div>
+  <div style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:7px 10px;align-items:center;max-width:680px">
+    <b style="grid-column:1/-1;margin-top:2px">Connection</b>
+    ${row('Paste a URL',`<input id="${id}-url" placeholder="postgres://user:password@host:5432/db — split into the fields, never stored" onpaste="setTimeout(()=>sqlParseURL('${js(id)}'))" onchange="sqlParseURL('${js(id)}')">`)}
+    ${row('Name',`<span style="display:flex;gap:6px;align-items:center"><input id="${id}-svc" value="${esc(n.service||'')}" placeholder="e.g. shop-db" style="flex:1;min-width:0" ${modal&&mode!=='new'?'readonly':''}><span class="mut">engine</span><select id="${id}-engine" style="width:130px" onchange="sqlEngine('${js(id)}')">${opt([['postgres','Postgres'],['mysql','MySQL / MariaDB'],['sqlserver','SQL Server']],eng)}</select></span>`)}
+    ${row('Server',`<span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(hp.host)}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sqlCertReset('${js(id)}')"><span class="mut">port</span><input id="${id}-port" value="${esc(hp.port||DBPORT[eng])}" style="width:62px" inputmode="numeric" oninput="sqlCertReset('${js(id)}')"></span>`)}
+    ${row('Database',`<input id="${id}-database" value="${esc(n.database||db.database||'')}" placeholder="database name">`)}
+    ${row('Through',`<select id="${id}-via" style="width:100%;min-width:0" onchange="sqlCertReset('${js(id)}')" title="Reach the database through an SSH server (a jump host). The agent never gets a tunnel or port."><option value="">— direct —</option>${viaOptions(n.via||'', {service:'', env:''})}</select>`)}
+    <b style="grid-column:1/-1;margin-top:6px">Login</b>
+    ${row('User',`<input id="${id}-user" value="${esc(n.user||db.user||'')}" placeholder="database login, e.g. app_ro (DOMAIN\\user for Windows)" ${editing?'readonly':''} autocomplete="off">`)}
+    ${row('Login with',`<select id="${id}-login" onchange="sqlLogin('${js(id)}')">${opt([['','password'],['cert','client certificate (Postgres, MySQL)'],['windows','Windows / domain login (SQL Server, DOMAIN\\user)']],db.login||'')}</select>`)}
+    ${row('Password',`<span style="display:flex;gap:10px;align-items:center;width:100%"><input id="${id}-pw" type="password" autocomplete="new-password" placeholder="${editing?'•••••••• saved — type to replace':''}" style="flex:1;min-width:0"><label class="mut" style="white-space:nowrap" id="${id}-pgl"><input type="checkbox" id="${id}-pgpass"> from .pgpass</label></span>`,'sql-pw')}
+    ${row('Client certificate',`<textarea id="${id}-cert" rows="2" placeholder="${editing?'saved — paste to replace':'-----BEGIN CERTIFICATE-----'}" style="font:12px monospace"></textarea>`,'sql-cert')}
+    ${row('Client key',`<textarea id="${id}-key" rows="2" placeholder="${editing?'saved — paste to replace':'-----BEGIN PRIVATE KEY-----'}" style="font:12px monospace"></textarea>`,'sql-cert')}
+    <span></span><span class="mut" style="font-size:12.5px">Give the agent a login with only the permissions it needs — e.g. <span class="mono">db_datareader</span> on SQL Server, a read-only role on Postgres or MySQL. Teapot's read/write check is a convenience on top of those permissions, not a replacement (on SQL Server, reads rely on it alone).</span>
+    <b style="grid-column:1/-1;margin-top:6px">Trust</b>
+    ${row('TLS',`<select id="${id}-tls" onchange="sqlCertReset('${js(id)}')">${opt([['verify-full','verify-full — check the certificate and host name'],['verify-ca','verify-ca — check the certificate (needs the CA or a pin)'],['require','require — encrypt, trust the pinned certificate'],['disable','disable — only on localhost or through a jump host']],tls)}</select>`)}
+    ${row('CA certificate',`<textarea id="${id}-ca" rows="2" placeholder="optional PEM, for a private CA" style="font:12px monospace">${esc(db.ca||'')}</textarea>`)}
+    ${row('Server certificate',`<span><button class="lt" onclick="sqlCert('${js(id)}')">Check certificate</button> <span id="${id}-certinfo" class="mut" style="font-size:12.5px">${db.cert_pin?`pinned <span class="mono">${esc(db.cert_pin.slice(0,16))}…</span>`:'not pinned'}</span><input type="hidden" id="${id}-pin" value="${esc(db.cert_pin||'')}"></span>`)}
+    <b style="grid-column:1/-1;margin-top:6px">Environment &amp; access</b>
+    ${row('Environment',`<select id="${id}-envsel" style="width:160px" onchange="sqlEnvPick('${js(id)}')"><option value="">— none —</option>${STATE.environments.map(e=>`<option ${e.name===curEnv?'selected':''}>${esc(e.name)}</option>`).join('')}</select>`)}
+    ${row('Agent may',`<span style="display:flex;align-items:center;gap:10px"><input type="hidden" id="${id}-acc" value="${esc(acc)}">${(()=>{ const pid=accPicker(acc, v=>{ const h=document.getElementById(id+'-acc'); h.value=v; h.dataset.touched=1; accDesc(id); }); return pid.replace('class="accbtn"','class="accbtn" data-for-input="'+id+'-acc"'); })()}<span class="mut" id="${id}-accdesc" style="font-size:12.5px">${esc((ACCESS.find(a=>a.v===acc)||{}).label||'')}</span></span>`)}
+    <b style="grid-column:1/-1;margin-top:6px">Rules</b>
+    ${row('Extra reads',`<textarea id="${id}-ro" rows="2" placeholder="one per line, e.g. CALL report_daily — statements that start with these words count as reads" style="font:12px monospace">${esc((db.read_only||[]).join('\n'))}</textarea>`)}
+  </div>
+  <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="lt" onclick="sqlTest('${js(id)}')">Test connection</button><button class="go" id="${id}-save" onclick="sqlSave('${js(id)}')">${mode==='need'?'Save &amp; resume':'Save'}</button>${modal?'<button class="lt" onclick="closeModal()">Cancel</button>':''} <span id="${id}-msg" class="mut" style="font-size:12.5px"></span></div></div>`;
+}
+function sqlEl(id,f){ return document.getElementById(id+'-'+f); }
+function sqlItem(id){ return sqlEl(id,'save').closest('.item'); }
+function sqlMsg(id, text, bad){ const m=sqlEl(id,'msg'); m.textContent=text; m.style.color=bad?'var(--warn)':''; }
+function sqlLogin(id){ const it=sqlItem(id), cert=sqlEl(id,'login').value==='cert', pg=sqlEl(id,'engine').value==='postgres';
+  it.querySelectorAll('.sql-pw').forEach(x=>{ x.style.display=cert?'none':''; x.nextElementSibling.style.display=cert?'none':''; });
+  it.querySelectorAll('.sql-cert').forEach(x=>{ x.style.display=cert?'':'none'; x.nextElementSibling.style.display=cert?'':'none'; });
+  sqlEl(id,'pgl').style.display=pg?'':'none'; }
+function sqlEngine(id){ const p=sqlEl(id,'port'); if(!p.value.trim() || Object.values(DBPORT).includes(p.value.trim())) p.value=DBPORT[sqlEl(id,'engine').value]; sqlCertReset(id); sqlLogin(id); }
+function sqlEnvPick(id){ const acc=sqlEl(id,'acc'), env=sqlEl(id,'envsel').value;
+  if(acc.dataset.touched || sqlItem(id).dataset.mode==='edit') return;
+  acc.value = env ? envAccess(env,'sql') : 'ask'; const btn=document.querySelector(`[data-for-input="${id}-acc"]`); if(btn) setPick(btn.id, acc.value); accDesc(id); }
+function sqlCertReset(id){ const pin=sqlEl(id,'pin'); if(pin.value){ pin.value=''; sqlEl(id,'certinfo').textContent='server changed — check the certificate again'; } }
+function sqlBody(id){ const v=f=>sqlEl(id,f).value, it=sqlItem(id), via=viaOf(id);
+  return {service:v('svc').trim(), env:it.dataset.env||'', engine:v('engine'), host:v('host').trim(), port:+v('port')||0, database:v('database').trim(),
+    user:v('user').trim(), login:v('login'), password:v('pw'), from_pgpass:sqlEl(id,'pgpass').checked, client_cert:v('cert'), client_key:v('key'),
+    tls:v('tls'), cert_pin:v('pin'), ca:v('ca'), environment:v('envsel'), access:v('acc'),
+    read_only:v('ro').split('\n').map(s=>s.trim()).filter(Boolean), via_service:via?via.service:'', via_env:via?via.env:''}; }
+async function sqlParseURL(id){ const u=sqlEl(id,'url'); if(!u.value.trim()) return;
+  let r; try{ r=await api('POST','/api/sql/parse-url',{url:u.value.trim()}); }catch(e){ sqlMsg(id,'Could not read the URL: '+e.message.trim(),true); return; }
+  u.value=''; // the URL (with its password) is not kept, not even in the form
+  sqlEl(id,'engine').value=r.engine; sqlEl(id,'host').value=r.host; sqlEl(id,'port').value=r.port; sqlEl(id,'database').value=r.database||'';
+  if(r.user && !sqlEl(id,'user').readOnly) sqlEl(id,'user').value=r.user; if(r.password) sqlEl(id,'pw').value=r.password;
+  if(r.tls && ['disable','require','verify-ca','verify-full'].includes(r.tls)) sqlEl(id,'tls').value=r.tls;
+  if(!sqlEl(id,'svc').value.trim()) sqlEl(id,'svc').value=r.host;
+  sqlCertReset(id); sqlLogin(id); sqlMsg(id,'Filled in from the URL — the URL itself is not saved.'); }
+async function sqlCert(id){ const box=sqlEl(id,'certinfo'); box.textContent='connecting…';
+  let r; try{ r=await api('POST','/api/sql/cert',sqlBody(id)); }catch(e){ box.textContent='could not get it'; sqlMsg(id,e.message.trim(),true); return; }
+  sqlEl(id,'pin').value=r.pin;
+  box.innerHTML=`<b>${esc(r.subject)}</b> · issued by ${esc(r.issuer)} · until ${esc(new Date(r.not_after).toLocaleDateString())}<br>SHA-256 <span class="mono" style="word-break:break-all">${esc(r.pin)}</span><br>Pinned: compare it with the server's certificate, then Test connection.`; }
+async function sqlTest(id){ sqlMsg(id,'Connecting…');
+  try{ const r=await api('POST','/api/sql/test',sqlBody(id)); sqlMsg(id,'✓ '+r.version); }catch(e){ sqlMsg(id,e.message.trim(),true); } }
+async function sqlSave(id){ const b=sqlBody(id), it=sqlItem(id), mode=it.dataset.mode;
+  if(!b.service){ sqlFieldBad(id,'svc'); sqlMsg(id,'Give the database a name (e.g. shop-db).',true); return; }
+  if(!b.host){ sqlFieldBad(id,'host'); sqlMsg(id,'Enter the server\'s host name or IP.',true); return; }
+  if(!b.user){ sqlFieldBad(id,'user'); sqlMsg(id,'Enter the database login.',true); return; }
+  const btn=sqlEl(id,'save'); btn.disabled=true; sqlMsg(id,'Saving…');
+  try{ await api('POST','/api/sql/setup',b); }catch(e){ btn.disabled=false; sqlMsg(id,'Not saved: '+e.message.trim(),true); return; }
+  if(mode!=='need') closeModal();
+  CUR=b.service; toast(mode==='need'?b.service+' saved — the agent continues':b.service+' saved'); load(); }
+function sqlFieldBad(id,f){ const el=sqlEl(id,f); el.style.borderColor='var(--warn)'; el.focus(); }
+function openSQL(n){ openModal(sqlForm(n)); sqlLogin('m-sql'); }
+function newSQL(){ document.getElementById('newmenu').style.display='none'; openSQL({mode:'new', service:''}); }
+function addSQLLogin(){ const s=svc(CUR), e=s&&s.envs.find(x=>x.db);
+  openSQL({mode:'add', service:CUR, environment:s&&s.environment, via:e?e.via:'', db:e?{engine:e.db.engine, addr:e.db.addr, database:e.db.database, tls:e.db.tls, cert_pin:e.db.cert_pin, ca:e.db.ca}:{}}); }
+function editSQLLogin(env){ const s=svc(CUR), e=s.envs.find(x=>x.name===env); if(!e) return;
+  openSQL({mode:'edit', service:CUR, env, db:e.db, access:e.access, environment:s.environment, via:e.via}); }
+async function delSQLLogin(env,u){ if(!confirm('Remove login "'+u+'" from '+CUR+'? Its password and access level are deleted.')) return;
+  try{ await api('POST','/api/sql/user-delete',{service:CUR,env}); }catch(e){ toast(e.message); return; } toast(u+' removed'); load(); }
+
 // ---- modal ----
 function openModal(html){ const m=document.getElementById('modal'); document.getElementById('modalbody').innerHTML=html; m.style.display='flex'; const i=m.querySelector('input:not([readonly]),select'); if(i) i.focus(); }
 function closeModal(){ document.getElementById('modal').style.display='none'; document.getElementById('modalbody').innerHTML=''; delete SSHKEYS['m-ssh']; }
@@ -494,7 +595,7 @@ function envUsage(name){ // name: current (saved) name
   return {ssh, apis};
 }
 let ENVDRAFT=[];
-const KIND_LABEL={ssh:'SSH servers', api:'APIs'};
+const KIND_LABEL={ssh:'SSH servers', sql:'Databases', api:'APIs'};
 const LEVELS=ACCESS.map(a=>a.v);
 function openEnvs(){
   ENVDRAFT=STATE.environments.map(g=>({name:g.name, from:g.name, access:g.access||'', by_kind:Object.assign({},g.by_kind||{})}));
@@ -539,7 +640,7 @@ async function saveEnvs(){
   closeModal(); toast('environments saved'); load(); }
 
 // ---- SSH server page: Users ----
-const RESERVED=['SSH_KEY','SSH_KEY_PASSPHRASE','SSH_PASSWORD','SUDO_PASSWORD'];
+const RESERVED=['SSH_KEY','SSH_KEY_PASSPHRASE','SSH_PASSWORD','SUDO_PASSWORD','DB_PASSWORD','DB_CLIENT_CERT','DB_CLIENT_KEY','WINRM_PASSWORD'];
 function renderUsers(){
   const s=svc(CUR), el=document.getElementById('p-users'); if(!s){ el.innerHTML=''; return; }
   const sig=JSON.stringify(s); if(el._sig===sig) return; el._sig=sig; // unchanged → keep menus / focus
@@ -552,8 +653,19 @@ function renderUsers(){
       <td><b>${esc(u)}</b></td><td>${login}</td><td>${envc}</td><td>${sel}</td>
       <td style="white-space:nowrap;text-align:right"><button class="lt" style="padding:4px 10px" onclick="editSSHUser('${js(e.name)}')">Edit</button> <button class="eye" title="remove this user" onclick="delSSHUser('${js(e.name)}','${js(u)}')">${XMARK}</button></td></tr>`; }).join('');
   const extra=[]; users.forEach(e=>e.secrets.filter(x=>!RESERVED.includes(x.name)).forEach(x=>extra.push({env:e.name,user:e.ssh.split('@')[0],name:x.name})));
-  el.innerHTML=`<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="mut" style="flex:1">Each user logs in with its own password or key and has its own access level. Passwords and keys are never shown.</span><button class="go" onclick="addSSHUser()">+ Add user</button></div>
-    <div class="tscroll"><table style="min-width:600px"><thead><tr><th></th><th>user</th><th>login</th><th>env</th><th>agent may</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>`
+  const logins=s.envs.filter(e=>e.db);
+  const dbRows=logins.map(e=>{ const d=e.db;
+    const login = d.login==='cert' ? '<span title="client certificate — never shown">🔑 certificate</span>' : d.login==='windows' ? '<span class="mono" title="Windows login (NTLM) — password never shown">•••••••• (Windows)</span>' : '<span class="mono" title="password — never shown">••••••••</span>';
+    const trust = `<span class="mono" title="${esc(d.cert_pin||'')}">${esc(d.tls)}${d.cert_pin?' · '+esc(d.cert_pin.slice(0,8))+'…':''}</span>${e.via?`<br><span class="mut" style="font-size:12px">through ${esc(e.via)}</span>`:''}`;
+    const sel=accPicker(e.access, v=>setAccess(e.name,v).then(load));
+    return `<tr class="${e.disabled?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${e.disabled?'':'checked'} title="turn this login on / off" onchange="toggleEnv('${js(e.name)}',this.checked)"></td>
+      <td><b>${esc(d.user)}</b><br><span class="mut mono" style="font-size:12px">${esc(d.engine+'://'+d.addr+'/'+(d.database||''))}</span></td><td>${login}</td><td>${trust}</td><td>${sel}</td>
+      <td style="white-space:nowrap;text-align:right"><button class="lt" style="padding:4px 10px" onclick="editSQLLogin('${js(e.name)}')">Edit</button> <button class="eye" title="remove this login" onclick="delSQLLogin('${js(e.name)}','${js(d.user)}')">${XMARK}</button></td></tr>`; }).join('');
+  const dbCard = (s.kind==='sql'||logins.length) ? `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="mut" style="flex:1">Database logins. Each has its own password and access level; passwords are never shown. Give the agent a login with only the permissions it needs.</span><button class="go" onclick="addSQLLogin()">+ Add login</button></div>
+    <div class="tscroll"><table style="min-width:600px"><thead><tr><th></th><th>login</th><th>password</th><th>TLS</th><th>agent may</th><th></th></tr></thead><tbody>${dbRows}</tbody></table></div></div>` : '';
+  el.innerHTML=(users.length||s.kind==='ssh' ? `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="mut" style="flex:1">Each user logs in with its own password or key and has its own access level. Passwords and keys are never shown.</span><button class="go" onclick="addSSHUser()">+ Add user</button></div>
+    <div class="tscroll"><table style="min-width:600px"><thead><tr><th></th><th>user</th><th>login</th><th>env</th><th>agent may</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>` : '')
+    + dbCard
     + (extra.length?`<div class="card"><div class="mut" style="margin-bottom:8px">Secrets stored for commands (used as <span class="mono">{{secret.NAME}}</span>; values never shown)</div>${extra.map(x=>`<span class="hostchip mono">${esc(x.user)} · ${esc(x.name)}<button class="hx" title="delete" onclick="delSSHSecret('${js(x.env)}','${js(x.name)}')">${XMARK}</button></span>`).join(' ')}</div>`:'');
 }
 function editSSHUser(env){ const s=svc(CUR), e=s.envs.find(x=>x.name===env); if(!e) return;
@@ -573,7 +685,7 @@ function applyFocus(){
   focusDone=true;
 }
 // SSH servers: Users / Activity / Approvals. APIs: Secrets / Access & domains / Activity / Approvals.
-function tabsFor(s){ return s&&s.kind==='ssh' ? ['users','activity','approvals'] : ['secrets','access','activity','approvals']; }
+function tabsFor(s){ return s&&(s.kind==='ssh'||s.kind==='sql') ? ['users','activity','approvals'] : ['secrets','access','activity','approvals']; }
 function renderTab(){
   const s=svc(CUR), allowed=tabsFor(s);
   if(!allowed.includes(TABNAME)) TABNAME=allowed[0];
@@ -727,7 +839,7 @@ function drawApHist(){
   if(!rows.length){ box.innerHTML=`<div class="mut" style="padding:8px 2px">${APHIST.length?'Nothing matches.':'No decisions yet.'}</div>`; return; }
   box.innerHTML=`<table><thead><tr><th>When</th><th>Request</th><th>User / env</th><th>Decision</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr>
     <td class="mut" style="white-space:nowrap">${r.at&&!r.at.startsWith('0001')?esc(new Date(r.at).toLocaleString()):'earlier'}</td>
-    <td class="mono" style="word-break:break-all">${esc(r.kind==='ssh'?r.action.replace(/^ssh: /,''):r.action)}</td>
+    <td class="mono" style="word-break:break-all">${esc(r.kind==='ssh'||r.kind==='sql'?r.action.replace(/^(ssh|sql): /,''):r.action)}</td>
     <td>${esc(r.env)}</td><td>${apBadge(r)}</td>
     <td style="white-space:nowrap">${r.active?`<button class="lt" onclick="disableAlways('${js(r.key)}')">Disable</button>`:''}</td></tr>`).join('')}</tbody></table>`;
 }
