@@ -262,7 +262,7 @@ func TestReservedHTTPSecrets(t *testing.T) {
 		if !strings.Contains(r.Message, "login credential") {
 			t.Errorf("%s: %+v", name, r)
 		}
-		if err := e.SetupAPI("x", "prod", host, "header", "X-Key", name, "v", ""); err == nil || !strings.Contains(err.Error(), "login credential") {
+		if err := e.SetupAPI(APISetup{Service: "x", Env: "prod", Host: host, Mode: "header", Key: "X-Key", Secret: name, Value: "v"}); err == nil || !strings.Contains(err.Error(), "login credential") {
 			t.Errorf("%s: setup err = %v", name, err)
 		}
 	}

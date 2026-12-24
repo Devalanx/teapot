@@ -100,7 +100,7 @@ func NewServer(eng *engine.Engine) *msdk.Server {
 			"OAuth2 client credentials (oauth2_cc), AWS signing (sigv4) and client certificates are set up by the user in Teapot, never per call: passing those modes is refused. " +
 			"On a GraphQL endpoint (a path ending in /graphql, or one the user listed) a query is a read and a mutation a write; subscriptions are refused; a batch, a persisted query or a document Teapot can't read counts as a write. " +
 			"Set `is_auth:true` on a token-minting login call (e.g. an OAuth2 token endpoint): Teapot runs it, captures the token (token_field default access_token, expires_field default expires_in), and stores it — it returns NO token to you, and later calls to that service are authenticated automatically. " +
-			"A gated call returns decision \"ask\" or \"deny\" instead of running — tell the user. For an API Teapot doesn't know yet, the call opens Teapot's window for the user to add it (host, auth, token) and waits; decision \"setup\" means they haven't finished — tell them, then retry the same call.",
+			"A gated call returns decision \"ask\" or \"deny\" instead of running — tell the user. For an API Teapot doesn't know yet, the call opens Teapot's window for the user to add it (host, auth, token) and waits — pass `auth` (bearer, basic, header:<name>, query:<param>) from the API's docs so the right method is preselected; the user may set it up under another service/env, which the result tells you to use; decision \"setup\" means they haven't finished — tell them, then retry the same call.",
 	}, func(ctx context.Context, _ *msdk.ServerSession, p *msdk.CallToolParamsFor[callIn]) (*msdk.CallToolResultFor[engine.CallResult], error) {
 		a := p.Arguments
 		injs := make([]store.Injection, 0, len(a.Injections))
@@ -110,7 +110,7 @@ func NewServer(eng *engine.Engine) *msdk.Server {
 		res, err := eng.Call(ctx, engine.CallRequest{
 			Code: a.Code, Service: a.Service, Env: a.Env, Method: a.Method,
 			URL: a.URL, Headers: a.Headers, Body: a.Body, Injections: injs,
-			IsAuth: a.IsAuth, TokenField: a.TokenField, ExpiresField: a.ExpiresField,
+			IsAuth: a.IsAuth, TokenField: a.TokenField, ExpiresField: a.ExpiresField, AuthHint: a.Auth,
 		})
 		if err != nil {
 			return nil, err
@@ -443,6 +443,8 @@ type callIn struct {
 	Headers    map[string]string `json:"headers,omitempty"`
 	Body       string            `json:"body,omitempty"`
 	Injections []injIn           `json:"injections,omitempty"`
+	// Auth hints how a NEW API authenticates, so the setup form opens preselected.
+	Auth string `json:"auth,omitempty" jsonschema:"only for an API Teapot doesn't know yet: how it authenticates per its docs — bearer, basic, header:<name> (e.g. header:X-API-Key), query:<param>, or none. Preselects the method in the user's setup form."`
 	// IsAuth marks a token-minting login call; TokenField/ExpiresField override the
 	// JSON keys read from its response (default access_token / expires_in).
 	IsAuth       bool   `json:"is_auth,omitempty"`
