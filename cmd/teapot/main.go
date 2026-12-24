@@ -108,11 +108,19 @@ func dataDir() string {
 	return filepath.Join(home, ".config", "teapot")
 }
 
-func openEngine() (*engine.Engine, error) { return openEngineWith(nil, 0) }
+// openEngine is for commands a human runs by hand: the vault opens only with a
+// passphrase typed at a terminal (or piped by the desktop app), never from the
+// environment or the passphrase file. An agent shares this OS user and could
+// otherwise run `teapot export --secrets`, `teapot allow … full`, or `teapot ui`
+// (which prints a console login) without the human.
+func openEngine() (*engine.Engine, error) { return openEngineWith(nil, 0, false) }
 
 // openEngineWith opens the engine; wait > 0 makes gated calls block that long for
 // the human (approve / enter a secret) instead of returning immediately.
-func openEngineWith(onNeed func(engine.Need), wait time.Duration) (*engine.Engine, error) {
+// unattended lets the vault open from TEAPOT_PASSPHRASE or the passphrase file:
+// only `teapot mcp` uses it (its stdin is the MCP stream, and every action it
+// takes goes through the gate).
+func openEngineWith(onNeed func(engine.Need), wait time.Duration, unattended bool) (*engine.Engine, error) {
 	dir := dataDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -121,7 +129,7 @@ func openEngineWith(onNeed func(engine.Need), wait time.Duration) (*engine.Engin
 	if err != nil {
 		return nil, err
 	}
-	pass, err := passphrase(dir)
+	pass, err := passphrase(dir, unattended)
 	if err != nil {
 		return nil, err
 	}
@@ -136,7 +144,7 @@ func openEngineWith(onNeed func(engine.Need), wait time.Duration) (*engine.Engin
 // passphrase comes from TEAPOT_PASSPHRASE, else <dir>/daemon.env (a 0600
 // TEAPOT_PASSPHRASE=… line), else a hidden prompt — but only on a terminal: under
 // MCP, stdin is the protocol stream and must never be read as a passphrase.
-func passphrase(dir string) (string, error) {
+func passphrase(dir string, unattended bool) (string, error) {
 	// The desktop app pipes the passphrase on stdin rather than the environment
 	// (which other same-user processes can read via /proc). Only for `ui`, never mcp.
 	if os.Getenv("TEAPOT_UNLOCK_STDIN") == "1" {
@@ -147,19 +155,24 @@ func passphrase(dir string) (string, error) {
 		}
 		return "", fmt.Errorf("no passphrase on stdin: %v", err)
 	}
-	if p := os.Getenv("TEAPOT_PASSPHRASE"); p != "" {
-		return p, nil
-	}
 	envFile := filepath.Join(dir, "daemon.env")
-	if b, err := os.ReadFile(envFile); err == nil {
-		for _, line := range strings.Split(string(b), "\n") {
-			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "TEAPOT_PASSPHRASE="); ok && v != "" {
-				return v, nil
+	if unattended {
+		if p := os.Getenv("TEAPOT_PASSPHRASE"); p != "" {
+			return p, nil
+		}
+		if b, err := os.ReadFile(envFile); err == nil {
+			for _, line := range strings.Split(string(b), "\n") {
+				if v, ok := strings.CutPrefix(strings.TrimSpace(line), "TEAPOT_PASSPHRASE="); ok && v != "" {
+					return v, nil
+				}
 			}
 		}
 	}
 	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
-		return "", fmt.Errorf("vault locked: set TEAPOT_PASSPHRASE or put TEAPOT_PASSPHRASE=… in %s (chmod 600)", envFile)
+		if unattended {
+			return "", fmt.Errorf("vault locked: set TEAPOT_PASSPHRASE or put TEAPOT_PASSPHRASE=… in %s (chmod 600)", envFile)
+		}
+		return "", fmt.Errorf("this command needs the vault passphrase typed at a terminal (it never reads %s)", envFile)
 	}
 	return readHidden("Vault passphrase: ")
 }
@@ -505,7 +518,7 @@ func cmdMCP(_ []string) error {
 		}
 		lastOpen = time.Now()
 		_ = web.OpenApp(ui.LaunchURL() + web.FocusFragment(n)) // open the app focused on the blocked item
-	}, time.Minute) // the agent's call waits up to a minute for the human; after that it gets "setup"/"ask" and retries
+	}, time.Minute, true) // the agent's call waits up to a minute for the human; after that it gets "setup"/"ask" and retries
 	if err != nil {
 		return err
 	}
@@ -540,7 +553,7 @@ func cmdUI(args []string) error {
 		}
 		lastOpen = time.Now()
 		_ = web.OpenApp(ui.LaunchURL() + web.FocusFragment(n))
-	}, 0)
+	}, 0, false) // ui: passphrase from the desktop app's pipe or a terminal prompt
 	if err != nil {
 		return err
 	}

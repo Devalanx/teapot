@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // appFlags strip the "browser chrome" from --app mode: no first-run, no default-
@@ -43,7 +44,11 @@ func openElectron(url string) error {
 	if bin == "" || dir == "" {
 		return os.ErrNotExist
 	}
-	return exec.Command(bin, dir, "--url", url).Start()
+	// The URL carries a one-time console login: hand it over stdin, never argv
+	// (any same-user process can read /proc/<pid>/cmdline).
+	cmd := exec.Command(bin, dir, "--url-stdin")
+	cmd.Stdin = strings.NewReader(url + "\n")
+	return cmd.Start()
 }
 
 // OpenApp opens url as an app-like window. Preference order:

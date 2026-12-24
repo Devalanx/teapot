@@ -278,15 +278,8 @@ func (s *Server) handleExportCurl(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such activity", http.StatusNotFound)
 		return
 	}
-	var out string
-	var err error
-	if r.URL.Query().Get("secrets") == "1" {
-		out, err = export.CurlResolved(a, func(name string) (string, bool) {
-			return s.eng.RevealForExport(a.Service, a.Env, name)
-		})
-	} else {
-		out, err = export.CurlPlaceholder(a)
-	}
+	// Placeholders only: no console endpoint returns a secret value.
+	out, err := export.CurlPlaceholder(a)
 	if err != nil {
 		httpErr(w, err)
 		return

@@ -2,9 +2,9 @@
 //
 //  • standalone — launched on its own: show the unlock screen, spawn the daemon
 //    (`teapot ui --no-open`) with the passphrase, load the console it prints.
-//  • attached   — launched with `--url <console-url>` (or TEAPOT_URL): a daemon is
-//    already running (e.g. `teapot mcp`); just load that URL. The daemon re-launches
-//    us with a new --url whenever a call needs the human — single-instance makes that
+//  • attached   — launched with `--url-stdin` and the console URL on stdin: a daemon
+//    is already running (e.g. `teapot mcp`); just load that URL. The daemon re-launches
+//    us with a new URL whenever a call needs the human — single-instance makes that
 //    focus this window and jump to the blocked item instead of opening a second one.
 const { app, BrowserWindow, ipcMain } = require('electron')
 const { spawn } = require('child_process')
@@ -16,22 +16,24 @@ const readline = require('readline')
 let child = null
 let win = null
 
-// --url <value> → the console URL to load (attached mode). Falls back to TEAPOT_URL.
-function urlArg(argv) {
-  const i = argv.indexOf('--url')
-  return i >= 0 && argv[i + 1] ? argv[i + 1] : ''
+// --url-stdin → the console URL to load (attached mode) arrives on stdin. It carries
+// a one-time console login, so it never travels in argv or the environment, which
+// any same-user process can read under /proc.
+function stdinURL() {
+  if (!process.argv.includes('--url-stdin')) return ''
+  try { return fs.readFileSync(0, 'utf8').split('\n')[0].trim() } catch { return '' }
 }
+const launchURL = stdinURL()
 
 // Single instance: a second launch (the daemon re-opening us for a new need) is
 // routed to the running one via 'second-instance' below, not a new window.
-// The URL travels as additionalData: Chromium may drop unknown switches such as
-// --url from the argv it hands the running instance.
-const gotLock = app.requestSingleInstanceLock({ url: urlArg(process.argv) || process.env.TEAPOT_URL || '' })
+// The URL travels as additionalData (Electron's own channel, not argv).
+const gotLock = app.requestSingleInstanceLock({ url: launchURL })
 if (!gotLock) {
   app.quit() // the running window takes over; this copy never draws one (see whenReady)
 } else {
-  app.on('second-instance', (_e, argv, _cwd, data) => {
-    const u = (data && data.url) || urlArg(argv)
+  app.on('second-instance', (_e, _argv, _cwd, data) => {
+    const u = (data && data.url) || ''
     if (!win) return
     if (win.isMinimized()) win.restore()
     win.show()
@@ -188,12 +190,27 @@ function startDaemon(passphrase) {
   })
 }
 
+// savedPassphrase: the optional 0600 passphrase file (TEAPOT_DIR or
+// ~/.config/teapot). Read here and piped to the daemon, so it never sits in this
+// app's environment where other same-user processes could read it.
+function savedPassphrase() {
+  const dir = process.env.TEAPOT_DIR || path.join(os.homedir(), '.config', 'teapot')
+  try {
+    const want = 'TEAPOT_' + 'PASSPHRASE='
+    for (const line of fs.readFileSync(path.join(dir, 'daemon' + '.env'), 'utf8').split('\n')) {
+      const t = line.trim()
+      if (t.startsWith(want) && t.length > want.length) return t.slice(want.length)
+    }
+  } catch { /* no file: the unlock screen asks */ }
+  return ''
+}
+
 app.whenReady().then(async () => {
   if (!gotLock) return // a second launch only hands its URL to the running window
   createWindow()
 
   // Attached mode: a daemon is already up, just load its console.
-  const attached = urlArg(process.argv) || process.env.TEAPOT_URL
+  const attached = launchURL
   if (trustedConsole(attached)) {
     ownOrigin = new URL(attached).origin
     await win.loadURL(attached)
@@ -208,9 +225,10 @@ app.whenReady().then(async () => {
     await win.loadURL(url)
     return true
   })
-  if (process.env.TEAPOT_PASSPHRASE) {
+  const saved = savedPassphrase()
+  if (saved) {
     try {
-      const url = await startDaemon(process.env.TEAPOT_PASSPHRASE)
+      const url = await startDaemon(saved)
       await win.loadURL(url)
       maybeShoot()
     } catch (e) {
