@@ -25,6 +25,7 @@ import (
 	"github.com/elitesoft/teapot/internal/sshexec"
 	"github.com/elitesoft/teapot/internal/store"
 	"github.com/elitesoft/teapot/internal/vault"
+	"github.com/elitesoft/teapot/internal/winrmexec"
 )
 
 // Config wires the engine's collaborators. Store, Vault and Redactor are required.
@@ -43,6 +44,8 @@ type Config struct {
 	Wait time.Duration
 	// SQL runs database queries; nil = the real drivers (dbexec.Drivers).
 	SQL SQLRunner
+	// WinRM runs PowerShell on Windows servers; nil = the real client (winrmexec.Client).
+	WinRM WinRMRunner
 }
 
 // Need is a human setup action a blocked call is waiting on. Kind is "secret" (the
@@ -75,6 +78,7 @@ type Engine struct {
 	wait       time.Duration
 	keyDir     string // where LocalKeys looks; "" = ~/.ssh
 	sql        SQLRunner
+	winrm      WinRMRunner
 
 	resMu   sync.Mutex
 	results map[string]result // paged outputs, see results.go
@@ -122,8 +126,12 @@ func New(cfg Config) *Engine {
 	if cfg.SQL == nil {
 		cfg.SQL = dbexec.Drivers{}
 	}
+	if cfg.WinRM == nil {
+		cfg.WinRM = winrmexec.Client{}
+	}
 	return &Engine{
 		sql:   cfg.SQL,
+		winrm: cfg.WinRM,
 		store: cfg.Store, vault: cfg.Vault, red: cfg.Redactor,
 		exec: cfg.Executor, now: cfg.Now, maxPreview: cfg.MaxPreview,
 		onNeed: cfg.OnNeed, wait: cfg.Wait, approved: map[string]grant{},

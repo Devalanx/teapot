@@ -908,7 +908,7 @@ func (e *Engine) renameEnv(old, new string) error {
 			}
 		}
 		en, ok := s.Envs[old]
-		if !ok || en.SSH != nil { // SSH envs are users, not global environments
+		if !ok || en.HasEndpoint() { // login envs (SSH, database, Windows) are users, not global environments
 			continue
 		}
 		if _, clash := s.Envs[new]; clash {
