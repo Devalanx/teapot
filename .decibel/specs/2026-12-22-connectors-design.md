@@ -135,10 +135,11 @@ keeps its existing gate unchanged in phase 1.
 Tool: `sql_query {service|host, env, user, query, params, max_rows}`.
 
 - Drivers (pure Go): `jackc/pgx`, `go-sql-driver/mysql`, `microsoft/go-mssqldb`.
-- **Classification:** strip comments; reject or treat as Write any multi-statement
-  query; `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` (not `EXPLAIN ANALYZE`) = Read;
-  `WITH` containing `INSERT|UPDATE|DELETE|MERGE` = Write; `DELETE`, `DROP`,
-  `TRUNCATE` = Delete; everything else = Write.
+- **Classification:** strip comments; treat any multi-statement query as a Write
+  (a Delete if it contains one); Postgres and MySQL are sent so that the server
+  refuses a second statement; `SELECT`, `SHOW`, `DESCRIBE`, `EXPLAIN` (not
+  `EXPLAIN ANALYZE`) = Read; `WITH` containing `INSERT|UPDATE|MERGE` = Write; a
+  `DELETE`, `DROP` or `TRUNCATE` anywhere = Delete; everything else = Write.
 - **Read enforcement:** Reads run in a read-only transaction that is rolled back
   (Postgres `SET TRANSACTION READ ONLY`, MySQL `START TRANSACTION READ ONLY`).
   SQL Server has no equivalent: it relies on the classifier.
@@ -201,7 +202,7 @@ defaults to `GlobalEnv.AccessFor(kind)`; without one, to `ask`.
 | **Login** | password; client certificate (Postgres/MySQL); SQL Server: SQL login or Windows/domain login (NTLM) | local account or domain account `DOMAIN\user` (NTLM); Basic | none, bearer, basic, API key, login flow (existing), `oauth2_cc`, `sigv4`, `mtls` |
 | **Several users** | each DB user is its own env (role), e.g. `app_ro` open, `postgres` ask | each Windows account is its own env | several credentials per API (one env each) |
 | **Elevation** | pick the admin user's role; no extra mechanism | none: an admin's WinRM session is elevated; the form warns about UAC remote restrictions for non-built-in local admins | — |
-| **Trust** | TLS mode: `disable` (only via `Via` or localhost), `require`, `verify-ca`, `verify-full`; pin a self-signed server certificate | pin the TLS certificate fingerprint | allowlist; custom CA or pinned certificate |
+| **Trust** | TLS mode: `disable` (only via `Via` or localhost), `require` (pinned certificate), `verify-ca` (needs a CA certificate or a pin), `verify-full`; pin a self-signed server certificate | pin the TLS certificate fingerprint | allowlist; custom CA or pinned certificate |
 | **Rules** | allowed databases/schemas; extra read statements | read-only cmdlet list | POST paths that are reads; `GraphQLPaths` |
 | **Test connection** | connect, show server version and certificate to confirm | connect, show certificate to confirm | one authenticated `GET` |
 | **Imports** | connection URL, `.pgpass` | — | Postman (roadmap) |
@@ -379,13 +380,21 @@ lasts 30 min, a pending approval lives `Config.Wait` + 2 s (2 min when Wait = 0)
   |---|---|
   | `SELECT 1`, `SHOW TABLES`, `DESCRIBE t`, `EXPLAIN SELECT 1` | Read |
   | `EXPLAIN ANALYZE SELECT 1` | Write |
-  | `WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x` | Write |
+  | `WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x` | Delete |
+  | `WITH x AS (UPDATE t SET a=1 RETURNING *) SELECT * FROM x` | Write |
   | `INSERT …`, `UPDATE …`, `CREATE …`, `GRANT …`, `SELECT … INTO t …` | Write |
   | `DELETE FROM t`, `DROP TABLE t`, `TRUNCATE t` | Delete |
-  | `SELECT 1; DROP TABLE t` (any 2+ statements) | Write |
+  | `SELECT 1; SELECT 2` (any 2+ statements) | Write |
+  | `SELECT 1; DROP TABLE t` (2+ statements, one a Delete) | Delete |
   | `/* x */ DROP TABLE t` | Delete |
   | empty, or only comments | error `query is required` |
   | anything else | Write |
+
+  Text inside quotes never counts. A `DELETE`, `DROP` or `TRUNCATE` word anywhere
+  outside quotes → Delete. MySQL only: `#` comments; `--` is a comment only before
+  whitespace; `/*! … */` and `/*+ … */` are code. Postgres and SQL Server block
+  comments nest. Anything the classifier can't read with certainty (unterminated
+  quote or comment, a backslash in a Postgres string) → Delete.
 
 - **AC-34** Given a Read on Postgres or MySQL, then it runs inside a read-only
   transaction that is always rolled back, so a data-changing function called
@@ -535,6 +544,8 @@ Per *Responsibility boundary*, these behave the same with or without Teapot:
   browser sign-in — tracked in the roadmap.
 - Postgres DDL taking a secret (`CREATE ROLE … PASSWORD`).
 - Auditing the human's setup changes; tamper-evident log.
+- Per-env "allowed databases/schemas" for SQL: each env pins one database and
+  `sql_query` has no database argument; `USE`/`\c` classify as Write.
 
 ## Release notes for the plans
 
