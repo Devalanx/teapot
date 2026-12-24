@@ -136,7 +136,7 @@ func TestAuthFlowMintCaptureInjectRemint(t *testing.T) {
 
 	e := newEngine(t)
 	host := hostOf(t, srv.URL)
-	e.SetEnv("svc", "prod", []string{host}, policy.Open)
+	e.SetEnv("svc", "prod", []string{host}, policy.Full) // below Full a login call asks first (see TestLoginCallAsksAndIsEnvBound)
 	e.SetSecret("svc", "prod", "PW", "p@ss-secret")
 
 	// is_auth login: token captured, NOT returned.
@@ -227,7 +227,9 @@ func TestServiceAuthAutoApplied(t *testing.T) {
 	}
 }
 
-func TestExplicitInjectionOverridesServiceAuth(t *testing.T) {
+// Once the user has set a service's auth, an agent can't choose another way to send
+// its secrets (e.g. a different secret into a header of its choosing).
+func TestInjectionMustMatchServiceAuth(t *testing.T) {
 	var gotAuth string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
@@ -240,12 +242,19 @@ func TestExplicitInjectionOverridesServiceAuth(t *testing.T) {
 	e.SetSecret("s", "dev", "BASIC", "pw")
 	e.SetSecret("s", "dev", "BEARER", "tok")
 
-	e.Call(context.Background(), CallRequest{
+	res, _ := e.Call(context.Background(), CallRequest{
 		Code: "s.x", Service: "s", Env: "dev", Method: "GET", URL: srv.URL,
-		Injections: []store.Injection{{Mode: "bearer", Secret: "BEARER"}}, // explicit wins
+		Injections: []store.Injection{{Mode: "bearer", Secret: "BEARER"}},
 	})
-	if gotAuth != "Bearer tok" {
-		t.Fatalf("explicit injection should override service auth, got %q", gotAuth)
+	if res.Decision != "deny" || gotAuth != "" {
+		t.Fatalf("an injection other than the service's auth must be refused: %+v sent=%q", res, gotAuth)
+	}
+	res, _ = e.Call(context.Background(), CallRequest{
+		Code: "s.y", Service: "s", Env: "dev", Method: "GET", URL: srv.URL,
+		Injections: []store.Injection{{Mode: "header", Key: "X-Leak", Secret: "__token"}},
+	})
+	if res.Decision != "deny" {
+		t.Fatalf("a Teapot-minted token must never be agent-placed: %+v", res)
 	}
 }
 

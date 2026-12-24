@@ -129,6 +129,14 @@ type AuthFlow struct {
 	Code         string `json:"code"`
 	TokenField   string `json:"token_field,omitempty"`
 	ExpiresField string `json:"expires_field,omitempty"`
+	// Env and the request below pin the flow to the exact login the human approved
+	// in that environment; Teapot replays only this request, only for this env.
+	Env        string            `json:"env,omitempty"`
+	Method     string            `json:"method,omitempty"`
+	URL        string            `json:"url,omitempty"`
+	Headers    map[string]string `json:"headers,omitempty"`
+	Body       string            `json:"body,omitempty"`
+	Injections []Injection       `json:"injections,omitempty"`
 }
 
 // Injection describes how a secret is placed into a request, WITHOUT the value.

@@ -641,6 +641,23 @@ func unconfigured(svc *store.Service, env store.Env, r CallRequest) bool {
 	return len(env.Hosts) == 0 && len(r.Injections) == 0 && (svc == nil || (svc.Auth == nil && svc.Flow == nil))
 }
 
+// flowFor is the service's login flow if it belongs to env (a flow recorded in one
+// environment is never replayed with another's secrets). Legacy flows have no Env.
+func flowFor(svc *store.Service, env string) *store.AuthFlow {
+	if svc == nil || svc.Flow == nil || (svc.Flow.Env != "" && svc.Flow.Env != env) {
+		return nil
+	}
+	return svc.Flow
+}
+
+// minted: secrets Teapot creates itself (login and OAuth2 tokens) — never placed by
+// an agent's injection, only by the flow that minted them.
+func minted(name string) bool { return name == authTokenName || name == oauthTokenName }
+
+func sameInjection(a, b store.Injection) bool {
+	return strings.EqualFold(a.Mode, b.Mode) && a.Key == b.Key && a.Secret == b.Secret
+}
+
 // callOnce is one pass through the gate. Needs, when returned, are what the human
 // must answer before the call can go on; res is then the not-yet-logged answer for
 // the agent if they don't.
@@ -656,7 +673,9 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	}
 	svc, _ := e.store.GetService(r.Service)
 	env, ok := e.store.GetEnv(r.Service, r.Env)
-	if !ok && !unconfigured(svc, env, r) {
+	// A missing env has no access level (its zero value would read as Open): only a
+	// brand-new API may name one, and then only to open the setup window.
+	if !ok && (r.IsAuth || !unconfigured(svc, env, r)) {
 		return nil, nil, fmt.Errorf("environment %q not found for service %q", r.Env, r.Service)
 	}
 	if env.Disabled {
@@ -668,6 +687,15 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	for _, in := range r.Injections {
 		if userOnlyMode(in.Mode) {
 			return e.deny(r, fmt.Sprintf("%s auth is set up by the user in Teapot's window, not per call — call without injections and Teapot applies the service's auth", in.Mode)), nil, nil
+		}
+		// The agent chooses where an injected secret goes (any header, query or form
+		// field). Once the user has set the service's auth, that is the only way its
+		// secrets are sent; and Teapot-minted tokens are never agent-placed.
+		if minted(in.Secret) {
+			return e.deny(r, fmt.Sprintf("secret %q is minted by Teapot and only sent by the service's own auth", in.Secret)), nil, nil
+		}
+		if svc != nil && svc.Auth != nil && !sameInjection(in, *svc.Auth) {
+			return e.deny(r, "this service's auth is set up in Teapot — call without injections and Teapot applies it"), nil, nil
 		}
 	}
 
@@ -704,7 +732,8 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 			[]Need{n}, nil
 	}
 
-	usesSecret := len(r.Injections) > 0 || (!r.IsAuth && svc != nil && svc.Flow != nil) || (env.API != nil && env.API.ClientCert)
+	flow := flowFor(svc, r.Env)
+	usesSecret := len(r.Injections) > 0 || (!r.IsAuth && flow != nil) || (env.API != nil && env.API.ClientCert)
 	if (env.Access != policy.Open && env.Access != policy.Full) || usesSecret || via {
 		if len(env.Hosts) == 0 {
 			var sent []string
@@ -747,7 +776,13 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	if refuse != "" {
 		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: refuse}, false), nil, nil
 	}
-	switch policy.Decide(env.Access, effect) {
+	decision := policy.Decide(env.Access, effect)
+	// A login call (is_auth) becomes what Teapot replays with this env's secrets on
+	// every token refresh, so the human approves it below Full.
+	if r.IsAuth && decision == policy.Allow && env.Access != policy.Full {
+		decision = policy.AskHuman
+	}
+	switch decision {
 	case policy.Deny:
 		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the environment's access level forbids this call"}, false), nil, nil
 	case policy.AskHuman:
@@ -771,8 +806,8 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	// auth request and never sees the token. Done after the policy gate so a denied or
 	// held call doesn't trigger a login.
 	usedFlow := false
-	if !r.IsAuth && svc != nil && svc.Flow != nil {
-		if err := e.ensureToken(ctx, r.Service, r.Env, svc.Flow); err != nil {
+	if !r.IsAuth && flow != nil {
+		if err := e.ensureToken(ctx, r.Service, r.Env, flow); err != nil {
 			// Generic message + a need so the UI opens for the human to fix credentials.
 			e.recordNeed(Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: authTokenName, Code: r.Code})
 			return e.logged(r, host, &CallResult{Decision: "deny", Host: host,
@@ -870,7 +905,7 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	// re-mint, and retry once.
 	if usedFlow && resp.Status == 401 {
 		e.invalidateToken(r.Service, r.Env)
-		if err := e.ensureToken(ctx, r.Service, r.Env, svc.Flow); err == nil {
+		if err := e.ensureToken(ctx, r.Service, r.Env, flow); err == nil {
 			if resp2, err2 := send(); err2 == nil {
 				resp = resp2
 			}
@@ -916,9 +951,15 @@ func (e *Engine) ensureToken(ctx context.Context, service, env string, flow *sto
 	if exp, ok := e.authExp[key]; ok && e.now().Before(exp) && e.vault.Has(service, env, authTokenName) {
 		return nil // still fresh
 	}
-	act, ok := e.store.LatestSuccess(flow.Code)
-	if !ok {
-		return fmt.Errorf("no successful auth call recorded for code %q", flow.Code)
+	// Replay exactly the login the human approved for this env. Legacy flows (no
+	// stored request) fall back to the latest success, but only from this env.
+	act := store.Activity{Method: flow.Method, URL: flow.URL, ReqHeaders: flow.Headers, ReqBody: flow.Body, Injections: flow.Injections}
+	if flow.URL == "" {
+		var ok bool
+		act, ok = e.store.LatestSuccess(flow.Code)
+		if !ok || act.Service != service || act.Env != env {
+			return fmt.Errorf("no login recorded for %s/%s — run the login call (is_auth) again", service, env)
+		}
 	}
 	// The allowlist is checked now, not only when the auth call was first captured:
 	// a host the human has since removed must never receive the credentials again.
@@ -983,7 +1024,8 @@ func (e *Engine) captureAuthToken(r CallRequest, host string, resp *httpexec.Res
 	e.authMu.Lock()
 	e.authExp[r.Service+"\x00"+r.Env] = exp
 	e.authMu.Unlock()
-	_ = e.store.SetServiceAuthFlow(r.Service, &store.AuthFlow{Code: r.Code, TokenField: r.TokenField, ExpiresField: r.ExpiresField})
+	_ = e.store.SetServiceAuthFlow(r.Service, &store.AuthFlow{Code: r.Code, TokenField: r.TokenField, ExpiresField: r.ExpiresField,
+		Env: r.Env, Method: r.Method, URL: r.URL, Headers: r.Headers, Body: r.Body, Injections: r.Injections})
 	return e.logged(r, host, &CallResult{Decision: "allow", Status: resp.Status, Host: host,
 		Message: "token captured and stored — Teapot applies it automatically; it is not returned to the agent"}, true)
 }

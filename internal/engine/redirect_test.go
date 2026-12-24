@@ -95,14 +95,14 @@ func TestTokenRefreshRechecksAllowlist(t *testing.T) {
 	dataURL := "http://localhost:" + dport + "/data"
 
 	e := newEngine(t)
-	_ = e.SetEnv("svc", "prod", []string{"127.0.0.1", "localhost"}, policy.Open)
+	_ = e.SetEnv("svc", "prod", []string{"127.0.0.1", "localhost"}, policy.Full)
 	_ = e.SetSecret("svc", "prod", "PW", "p@ss-secret-1")
 	ctx := context.Background()
 	if _, err := e.Call(ctx, CallRequest{Code: "svc.auth", Service: "svc", Env: "prod", IsAuth: true, Method: "POST", URL: auth.URL,
 		Injections: []store.Injection{{Mode: "form", Key: "password", Secret: "PW"}}}); err != nil || mints != 1 {
 		t.Fatalf("auth: %v mints=%d", err, mints)
 	}
-	_ = e.SetEnv("svc", "prod", []string{"localhost"}, policy.Open) // human removes the auth host
+	_ = e.SetEnv("svc", "prod", []string{"localhost"}, policy.Full) // human removes the auth host
 	e.invalidateToken("svc", "prod")
 	res, err := e.Call(ctx, CallRequest{Code: "svc.data", Service: "svc", Env: "prod", Method: "GET", URL: dataURL})
 	if mints != 1 {
