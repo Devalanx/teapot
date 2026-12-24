@@ -6,6 +6,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -24,6 +25,7 @@ import (
 	"github.com/elitesoft/teapot/internal/engine"
 	"github.com/elitesoft/teapot/internal/export"
 	"github.com/elitesoft/teapot/internal/httpexec"
+	"github.com/elitesoft/teapot/internal/keychain"
 	"github.com/elitesoft/teapot/internal/mcp"
 	"github.com/elitesoft/teapot/internal/policy"
 	"github.com/elitesoft/teapot/internal/redact"
@@ -64,6 +66,8 @@ func main() {
 		err = cmdMCP(args)
 	case "ui":
 		err = cmdUI(args)
+	case "unlock":
+		err = cmdUnlock(args)
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -97,9 +101,13 @@ func usage() {
   teapot audit verify                           check the audit log (edits, forged, missing or cut-off records)
   teapot audit export [--out file]              write the audit log (JSONL)
   teapot ui                                     open the console (manage secrets, hosts, access, activity)
+  teapot unlock --remember                      store the vault passphrase in the OS keychain (asks for it)
+  teapot unlock --forget                        remove it from the OS keychain
   teapot mcp                                    serve the agent (MCP) on stdio; opens the console when a secret is needed
 
-Env: TEAPOT_DIR (data dir), TEAPOT_PASSPHRASE (vault passphrase; prompted if unset).
+Env: TEAPOT_DIR (data dir); TEAPOT_IDLE_LOCK (forget the vault key after this long
+idle, e.g. 8h; default 12h; 0 = never). Commands you run ask for the passphrase;
+teapot mcp unlocks from the OS keychain (teapot unlock --remember).
 `)
 }
 
@@ -113,19 +121,37 @@ func dataDir() string {
 	return filepath.Join(home, ".config", "teapot")
 }
 
-// openEngine is for commands a human runs by hand: the vault opens only with a
-// passphrase typed at a terminal (or piped by the desktop app), never from the
-// environment or the passphrase file. An agent shares this OS user and could
-// otherwise run `teapot export --secrets`, `teapot allow … full`, or `teapot ui`
-// (which prints a console login) without the human.
-func openEngine() (*engine.Engine, error) { return openEngineWith(nil, 0, false) }
+// passSource says where a command may take the vault passphrase from.
+type passSource int
+
+const (
+	// srcTerminal: typed at a terminal (or piped by the desktop app) — commands a
+	// human runs by hand. Never the keychain, the environment or the legacy file:
+	// an agent shares this OS user and could otherwise run `teapot export --secrets`,
+	// `teapot allow … full`, or `teapot ui` (which prints a console login).
+	srcTerminal passSource = iota
+	// srcUnattended: `teapot mcp` only (its stdin is the MCP stream, and every
+	// action it takes goes through the gate): keychain, then TEAPOT_PASSPHRASE, then
+	// the deprecated plain-text file.
+	srcUnattended
+	// srcDesktop: `teapot ui` started by the desktop app with TEAPOT_UNLOCK_KEYCHAIN=1:
+	// keychain, then the deprecated plain-text file.
+	//
+	// Residual risk (PLAN_PHASE6 D1): nothing stops an agent from setting the same
+	// flag and reading the console URL `ui --no-open` prints, which gives it the
+	// human's console. On Linux this adds little — any same-user process can already
+	// read a Secret Service entry (or the plain file) directly — but on macOS/Windows
+	// it lets a same-user process use the keychain entry through this trusted binary
+	// without the per-app prompt. The guard hook and deny rules are the line of
+	// defence there; hardened mode (E) removes it.
+	srcDesktop
+)
+
+func openEngine() (*engine.Engine, error) { return openEngineWith(nil, 0, srcTerminal) }
 
 // openEngineWith opens the engine; wait > 0 makes gated calls block that long for
 // the human (approve / enter a secret) instead of returning immediately.
-// unattended lets the vault open from TEAPOT_PASSPHRASE or the passphrase file:
-// only `teapot mcp` uses it (its stdin is the MCP stream, and every action it
-// takes goes through the gate).
-func openEngineWith(onNeed func(engine.Need), wait time.Duration, unattended bool) (*engine.Engine, error) {
+func openEngineWith(onNeed func(engine.Need), wait time.Duration, src passSource) (*engine.Engine, error) {
 	dir := dataDir()
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
@@ -134,7 +160,7 @@ func openEngineWith(onNeed func(engine.Need), wait time.Duration, unattended boo
 	if err != nil {
 		return nil, err
 	}
-	pass, err := passphrase(dir, unattended)
+	pass, err := passphrase(dir, src)
 	if err != nil {
 		return nil, err
 	}
@@ -151,11 +177,11 @@ func openEngineWith(onNeed func(engine.Need), wait time.Duration, unattended boo
 		Audit: audit.Open(filepath.Join(dir, "audit.log"), key, v)}), nil
 }
 
-// passphrase comes from TEAPOT_PASSPHRASE, else <dir>/daemon.env (a 0600
-// TEAPOT_PASSPHRASE=… line), else a hidden prompt — but only on a terminal: under
-// MCP, stdin is the protocol stream and must never be read as a passphrase.
-func passphrase(dir string, unattended bool) (string, error) {
-	// The desktop app pipes the passphrase on stdin rather than the environment
+// passphrase finds the vault passphrase for src (see passSource). A hidden prompt
+// is used only on a terminal: under MCP, stdin is the protocol stream and must
+// never be read as a passphrase.
+func passphrase(dir string, src passSource) (string, error) {
+	// The desktop app pipes a typed passphrase on stdin rather than the environment
 	// (which other same-user processes can read via /proc). Only for `ui`, never mcp.
 	if os.Getenv("TEAPOT_UNLOCK_STDIN") == "1" {
 		os.Unsetenv("TEAPOT_UNLOCK_STDIN")
@@ -165,26 +191,124 @@ func passphrase(dir string, unattended bool) (string, error) {
 		}
 		return "", fmt.Errorf("no passphrase on stdin: %v", err)
 	}
-	envFile := filepath.Join(dir, "daemon.env")
-	if unattended {
+	legacy := keychain.LegacyFile(dir)
+	fromKeychain := func() (string, bool) {
+		p, err := keychain.Default.Get(keychain.Account(dir))
+		return p, err == nil && p != ""
+	}
+	fromFile := func() (string, bool) {
+		p, ok := keychain.ReadLegacy(legacy)
+		if ok {
+			fmt.Fprintf(os.Stderr, "teapot: the vault passphrase is in a plain file (%s) — deprecated; run `teapot unlock --remember` or use the console's \"move to keychain\"\n", legacy)
+		}
+		return p, ok
+	}
+	switch src {
+	case srcUnattended:
+		if p, ok := fromKeychain(); ok {
+			return p, nil
+		}
 		if p := os.Getenv("TEAPOT_PASSPHRASE"); p != "" {
 			return p, nil
 		}
-		if b, err := os.ReadFile(envFile); err == nil {
-			for _, line := range strings.Split(string(b), "\n") {
-				if v, ok := strings.CutPrefix(strings.TrimSpace(line), "TEAPOT_PASSPHRASE="); ok && v != "" {
-					return v, nil
-				}
-			}
+		if p, ok := fromFile(); ok {
+			return p, nil
 		}
+		return "", fmt.Errorf("vault locked: run `teapot unlock --remember` once in a terminal (stores the passphrase in the OS keychain), or set TEAPOT_PASSPHRASE")
+	case srcDesktop:
+		if p, ok := fromKeychain(); ok {
+			return p, nil
+		}
+		if p, ok := fromFile(); ok {
+			return p, nil
+		}
+		return "", fmt.Errorf("no passphrase in the OS keychain — run `teapot unlock --remember`, or unlock in the app")
 	}
 	if fi, err := os.Stdin.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
-		if unattended {
-			return "", fmt.Errorf("vault locked: set TEAPOT_PASSPHRASE or put TEAPOT_PASSPHRASE=… in %s (chmod 600)", envFile)
-		}
-		return "", fmt.Errorf("this command needs the vault passphrase typed at a terminal (it never reads %s)", envFile)
+		return "", fmt.Errorf("this command needs the vault passphrase typed at a terminal (it never reads the keychain, the environment or %s)", legacy)
 	}
 	return readHidden("Vault passphrase: ")
+}
+
+// idleLock is how long the vault stays unlocked with no console action and no
+// agent call: TEAPOT_IDLE_LOCK (a Go duration like 30m or 8h; 0 or off = never),
+// default 12h.
+func idleLock() time.Duration {
+	v := strings.TrimSpace(os.Getenv("TEAPOT_IDLE_LOCK"))
+	switch v {
+	case "":
+		return engine.DefaultIdleLock
+	case "0", "off", "never":
+		return 0
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil || d < 0 {
+		fmt.Fprintf(os.Stderr, "teapot: bad TEAPOT_IDLE_LOCK %q — using %s\n", v, engine.DefaultIdleLock)
+		return engine.DefaultIdleLock
+	}
+	return d
+}
+
+// serveLongRunning sets up what a long-running engine needs: the idle lock and
+// the console's keychain / legacy-file access.
+func serveLongRunning(e *engine.Engine, srv *web.Server) {
+	dir := dataDir()
+	srv.SetUnlock(web.Unlock{Keychain: keychain.Default, Account: keychain.Account(dir), LegacyFile: keychain.LegacyFile(dir)})
+	if d := idleLock(); d > 0 {
+		e.SetIdleLock(d)
+		e.StartIdleLock(context.Background(), max(min(time.Minute, d/4), time.Second))
+	}
+}
+
+// cmdUnlock manages the keychain entry. --remember asks for the passphrase at a
+// terminal (never stdin or the environment), checks it opens the vault, stores it
+// and reads it back; a plain-text passphrase file holding the same passphrase is
+// then deleted.
+func cmdUnlock(args []string) error {
+	fs := newFlags("unlock")
+	remember := fs.Bool("remember", false, "store the vault passphrase in the OS keychain")
+	forget := fs.Bool("forget", false, "remove the vault passphrase from the OS keychain")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	dir := dataDir()
+	acct := keychain.Account(dir)
+	switch {
+	case *forget && !*remember:
+		if err := keychain.Default.Delete(acct); err != nil {
+			if errors.Is(err, keychain.ErrNotFound) {
+				fmt.Println("nothing stored in the OS keychain")
+				return nil
+			}
+			return err
+		}
+		fmt.Println("removed the vault passphrase from the OS keychain")
+		return nil
+	case *remember && !*forget:
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		pass, err := passphrase(dir, srcTerminal)
+		if err != nil {
+			return err
+		}
+		if _, err := vault.Open(vault.FilePersister{Path: filepath.Join(dir, "vault.bin")}, pass, nil); err != nil {
+			return err
+		}
+		if err := keychain.Remember(keychain.Default, acct, pass); err != nil {
+			return fmt.Errorf("couldn't store it in the OS keychain: %w", err)
+		}
+		fmt.Println("stored the vault passphrase in the OS keychain — teapot mcp and the desktop app unlock with it")
+		legacy := keychain.LegacyFile(dir)
+		if p, ok := keychain.ReadLegacy(legacy); ok && p == pass {
+			if err := keychain.RemoveLegacy(legacy); err != nil {
+				return fmt.Errorf("couldn't delete the plain-text passphrase file %s: %w", legacy, err)
+			}
+			fmt.Println("deleted the plain-text passphrase file", legacy)
+		}
+		return nil
+	}
+	return fmt.Errorf("usage: teapot unlock --remember | --forget")
 }
 
 // ---- commands ----
@@ -528,11 +652,12 @@ func cmdMCP(_ []string) error {
 		}
 		lastOpen = time.Now()
 		_ = web.OpenApp(ui.LaunchURL() + web.FocusFragment(n)) // open the app focused on the blocked item
-	}, time.Minute, true) // the agent's call waits up to a minute for the human; after that it gets "setup"/"ask" and retries
+	}, time.Minute, srcUnattended) // the agent's call waits up to a minute for the human; after that it gets "setup"/"ask" and retries
 	if err != nil {
 		return err
 	}
 	srv := web.New(e)
+	serveLongRunning(e, srv)
 	if _, err := srv.Start(""); err != nil { // the URL is a one-time code; never log it
 		return err
 	}
@@ -552,6 +677,13 @@ func cmdUI(args []string) error {
 	// On a need (missing secret / un-allowed host / approval), open-or-focus the app
 	// on the blocked item, throttled so retries don't spam. Even in --no-open mode the
 	// app is already loaded, so this just re-focuses it (single-instance) via Electron.
+	// ui: passphrase from the desktop app's pipe, a terminal prompt, or — when the
+	// desktop app asks with TEAPOT_UNLOCK_KEYCHAIN=1 — the OS keychain (see srcDesktop).
+	src := srcTerminal
+	if os.Getenv("TEAPOT_UNLOCK_KEYCHAIN") == "1" {
+		os.Unsetenv("TEAPOT_UNLOCK_KEYCHAIN")
+		src = srcDesktop
+	}
 	var mu sync.Mutex
 	var ui *web.Server
 	var lastOpen time.Time
@@ -563,11 +695,12 @@ func cmdUI(args []string) error {
 		}
 		lastOpen = time.Now()
 		_ = web.OpenApp(ui.LaunchURL() + web.FocusFragment(n))
-	}, 0, false) // ui: passphrase from the desktop app's pipe or a terminal prompt
+	}, 0, src)
 	if err != nil {
 		return err
 	}
 	srv := web.New(e)
+	serveLongRunning(e, srv)
 	url, err := srv.Start("")
 	if err != nil {
 		return err

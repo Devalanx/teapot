@@ -252,13 +252,18 @@ credentialed API calls through Teapot, and deny rules that keep agents away from
 vault and `~/.ssh`. It's safe to re-run after `git pull`. Needs Go, python3, and
 Node/npm for the desktop app (`./install.sh --no-app` skips it).
 
-Optionally keep the vault unlocked without typing the passphrase each time:
+Then let Teapot unlock without you typing the passphrase each time — it goes into
+your OS keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on
+Windows), not a file:
 
 ```sh
-mkdir -p ~/.config/teapot && chmod 700 ~/.config/teapot
-printf 'TEAPOT_PASSPHRASE=%s\n' 'your-long-passphrase' > ~/.config/teapot/daemon.env
-chmod 600 ~/.config/teapot/daemon.env
+teapot unlock --remember     # asks for the passphrase once; `teapot unlock --forget` undoes it
 ```
+
+After 12 hours with no agent call and nothing done in the window, Teapot forgets the
+key; the window then asks you to unlock (`TEAPOT_IDLE_LOCK=8h` changes the time,
+`0` turns it off). An older setup that keeps the passphrase in a plain file still
+works, but the window shows a warning with a one-click "Move to keychain".
 
 Secrets are not synced between machines: on a new laptop, agents ask for each
 login or token the first time they need it.
@@ -274,12 +279,13 @@ Teapot's window opens, you enter the login once, and the agent carries on.
 Answers: `allow`, `ask` (user is approving — retry), `setup` (user is filling in the
 setup form — retry), `deny`.
 
-**CLI:** `teapot mcp`, `teapot ui`, `teapot ssh add|key|password|run`,
+**CLI:** `teapot mcp`, `teapot ui`, `teapot unlock --remember|--forget`, `teapot ssh add|key|password|run`,
 `teapot secret set`, `teapot allow`, `teapot auth`, `teapot services`, `teapot log`,
 `teapot export curl|postman`.
 
-**Data:** `~/.config/teapot` — `store.json`, encrypted `vault.bin`, `daemon.env`
-(override with `TEAPOT_DIR`).
+**Data:** `~/.config/teapot` — `store.json`, encrypted `vault.bin` (override with
+`TEAPOT_DIR`). The passphrase lives in the OS keychain under service `teapot`,
+account = that folder's path.
 
 **Build & test:** `go build ./...` · `go test -race ./...` (includes an in-process SSH
 server and fuzz tests for masking and command classification).

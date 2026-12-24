@@ -112,6 +112,8 @@ type Engine struct {
 	// throughput ever matters.
 	authMu  sync.Mutex
 	authExp map[string]time.Time // key service\x00env
+
+	idle idleState // idle lock, see idlelock.go
 }
 
 // authTokenName is the reserved vault secret holding a service's auto-minted token.

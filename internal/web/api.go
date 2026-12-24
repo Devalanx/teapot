@@ -17,6 +17,7 @@ type stateDTO struct {
 	Environments []store.GlobalEnv `json:"environments"` // global environments with default access
 	Needs        []engineNeed      `json:"needs"`
 	Pendings     []engine.Pending  `json:"pendings"`
+	Lock         lockDTO           `json:"lock"`
 }
 type svcDTO struct {
 	Name        string   `json:"name"`
@@ -110,7 +111,7 @@ type engineNeed struct {
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
-	out := stateDTO{Services: []svcDTO{}, Needs: []engineNeed{}, Environments: s.eng.GlobalEnvs()}
+	out := stateDTO{Services: []svcDTO{}, Needs: []engineNeed{}, Environments: s.eng.GlobalEnvs(), Lock: s.lockState()}
 	for _, svc := range s.eng.Services() {
 		sd := svcDTO{Name: svc.Name, Envs: []envDTO{}}
 		sd.Kind, sd.Detail, sd.AlsoAPI = s.eng.ServiceKind(svc)

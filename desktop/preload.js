@@ -1,6 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron')
 
-// Only surface: unlock the vault with a passphrase. The main process does the rest.
+// Surface: unlock the vault with a passphrase (unlock screen), and tell the app a
+// new request arrived (console) so it can notify while the window isn't focused.
+// The main process checks which page sent each message.
 contextBridge.exposeInMainWorld('teapot', {
   unlock: (passphrase) => ipcRenderer.invoke('unlock', passphrase),
+  notify: (n) => ipcRenderer.send('notify', {
+    kind: String((n && n.kind) || ''), service: String((n && n.service) || ''),
+    env: String((n && n.env) || ''), detail: String((n && n.detail) || ''),
+  }),
 })

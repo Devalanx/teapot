@@ -6,7 +6,7 @@
 //    is already running (e.g. `teapot mcp`); just load that URL. The daemon re-launches
 //    us with a new URL whenever a call needs the human — single-instance makes that
 //    focus this window and jump to the blocked item instead of opening a second one.
-const { app, BrowserWindow, ipcMain } = require('electron')
+const { app, BrowserWindow, ipcMain, Notification } = require('electron')
 const { spawn } = require('child_process')
 const fs = require('fs')
 const os = require('os')
@@ -35,6 +35,7 @@ if (!gotLock) {
   app.on('second-instance', (_e, _argv, _cwd, data) => {
     const u = (data && data.url) || ''
     if (!win) return
+    if (trustedConsole(u)) notifyNeed(fragmentNeed(u)) // before focusing: only when the window wasn't focused
     if (win.isMinimized()) win.restore()
     win.show()
     win.focus()
@@ -53,6 +54,62 @@ function sameConsole(a, b) {
     const x = new URL(a), y = new URL(b)
     return x.origin === y.origin
   } catch { return false }
+}
+
+// fragmentNeed reads the blocked item from a launch URL's &focus=kind|service|env|detail
+// fragment (each part query-escaped by the daemon).
+function fragmentNeed(u) {
+  const m = /[#&]focus=([^&]*)/.exec(String(u || ''))
+  const dec = (s) => { try { return decodeURIComponent(String(s || '').replace(/\+/g, ' ')) } catch { return '' } }
+  const [kind, service, env, detail] = (m ? m[1] : '').split('|').map(dec)
+  return { kind: kind || '', service: service || '', env: env || '', detail: detail || '' }
+}
+
+// needText: a short native-notification line ("approve rm -rf /tmp/x (web) on prod").
+// Native notifications don't render HTML, so nothing needs escaping — only collapsing
+// whitespace and capping the length.
+function needText(n) {
+  const s = (x) => String(x || '').replace(/\s+/g, ' ').trim()
+  const kind = s(n.kind), svc = s(n.service), env = s(n.env), detail = s(n.detail)
+  const where = env ? ' on ' + env : ''
+  let t
+  switch (kind) {
+    case 'approval': t = 'approve ' + (detail || 'a call') + (svc ? ' (' + svc + ')' : '') + where; break
+    case 'secret': t = 'enter ' + (detail || 'a secret') + ' for ' + svc + where; break
+    case 'host': t = 'allow ' + (detail || 'a host') + ' for ' + svc + where; break
+    case 'unlock': t = 'unlock Teapot'; break
+    case '': t = 'a request is waiting'; break
+    default: t = 'set up ' + (svc || detail || 'a new service') + where
+  }
+  return t.length > 140 ? t.slice(0, 139) + '…' : t
+}
+
+// notifyNeed: a system notification + taskbar flash for a new request, only while
+// the window isn't focused. The same request (from the daemon's re-launch and from
+// the console's poll) notifies once. Clicking it brings the window up.
+const recentNotes = new Map()
+const liveNotes = new Set() // keep a reference so the click handler isn't collected
+function notifyNeed(n) {
+  if (!win || win.isDestroyed() || win.isFocused()) return
+  const key = [n.kind, n.service, n.env, n.detail].join('|')
+  const now = Date.now()
+  for (const [k, t] of recentNotes) if (t < now - 15000) recentNotes.delete(k)
+  if (recentNotes.has(key)) return
+  recentNotes.set(key, now)
+  win.flashFrame(true)
+  if (!Notification.isSupported()) return
+  const note = new Notification({ title: 'Teapot needs you', body: needText(n), icon: path.join(__dirname, 'icon.png') })
+  liveNotes.add(note)
+  const drop = () => liveNotes.delete(note)
+  note.on('click', () => {
+    drop()
+    if (!win || win.isDestroyed()) return
+    if (win.isMinimized()) win.restore()
+    win.show()
+    win.focus()
+  })
+  note.on('close', drop)
+  note.show()
 }
 
 // Dev aid: TEAPOT_SHOT=<file> → after the console loads, capture the window to that
@@ -97,6 +154,7 @@ function createWindow() {
     },
   })
   win.setMenuBarVisibility(false)
+  win.on('focus', () => win.flashFrame(false))
   lockNavigation(win)
   win.loadFile('unlock.html')
 }
@@ -161,20 +219,35 @@ function trustedConsole(u) {
   return x.origin === ownOrigin || isTeapotPort(Number(x.port))
 }
 
-// startDaemon spawns the trusted Go binary, hands it the passphrase over a pipe (not
-// the environment), and resolves with the console URL it prints (standalone mode).
+// startDaemon spawns the trusted Go binary and resolves with the console URL it
+// prints (standalone mode). With a passphrase (typed on the unlock screen) it goes
+// over a pipe, not the environment. With null, the binary unlocks from the OS
+// keychain itself (TEAPOT_UNLOCK_KEYCHAIN=1; the deprecated plain-text file is its
+// fallback) — this app never reads a stored passphrase.
 function startDaemon(passphrase) {
   return new Promise((resolve, reject) => {
     let bin
     try { bin = trustedBin() } catch (e) { return reject(e) }
-    const env = { ...process.env, TEAPOT_UNLOCK_STDIN: '1',
+    const env = { ...process.env,
       // so the daemon can re-open/focus THIS app when a call needs the human
       TEAPOT_ELECTRON: process.execPath, TEAPOT_DESKTOP: __dirname }
     delete env['TEAPOT_' + 'PASSPHRASE']
-    child = spawn(bin, ['ui', '--no-open'], { env, stdio: ['pipe', 'pipe', 'pipe'] })
-    child.stdin.end(passphrase + '\n')
+    delete env.TEAPOT_UNLOCK_STDIN
+    delete env.TEAPOT_UNLOCK_KEYCHAIN
+    if (passphrase === null) env.TEAPOT_UNLOCK_KEYCHAIN = '1'
+    else env.TEAPOT_UNLOCK_STDIN = '1'
+    const proc = spawn(bin, ['ui', '--no-open'], { env, stdio: ['pipe', 'pipe', 'pipe'] })
+    child = proc
+    proc.stdin.end(passphrase === null ? '' : passphrase + '\n')
     let done = false
-    readline.createInterface({ input: child.stdout }).on('line', (line) => {
+    const fail = (e) => {
+      if (done) return
+      done = true
+      if (child === proc) child = null // a failed unlock may be retried
+      try { proc.kill() } catch { /* already gone */ }
+      reject(e)
+    }
+    readline.createInterface({ input: proc.stdout }).on('line', (line) => {
       const u = line.trim()
       if (!done && consoleURL(u)) {
         done = true
@@ -182,28 +255,20 @@ function startDaemon(passphrase) {
         resolve(u)
       }
     })
-    child.stderr.on('data', (d) => process.stderr.write(d))
-    child.on('error', (e) => { if (!done) { done = true; reject(e) } })
-    child.on('exit', (code) => { if (!done) { done = true; reject(new Error('teapot exited with code ' + code)) } })
+    proc.stderr.on('data', (d) => process.stderr.write(d))
+    proc.on('error', fail)
+    proc.on('exit', (code) => fail(new Error('teapot exited with code ' + code)))
     // ponytail: 10s is plenty for a loopback listen; bump only if a slow cold start proves otherwise.
-    setTimeout(() => { if (!done) { done = true; reject(new Error('timed out waiting for the console URL')) } }, 10000)
+    setTimeout(() => fail(new Error('timed out waiting for the console URL')), 10000)
   })
 }
 
-// savedPassphrase: the optional 0600 passphrase file (TEAPOT_DIR or
-// ~/.config/teapot). Read here and piped to the daemon, so it never sits in this
-// app's environment where other same-user processes could read it.
-function savedPassphrase() {
-  const dir = process.env.TEAPOT_DIR || path.join(os.homedir(), '.config', 'teapot')
-  try {
-    const want = 'TEAPOT_' + 'PASSPHRASE='
-    for (const line of fs.readFileSync(path.join(dir, 'daemon' + '.env'), 'utf8').split('\n')) {
-      const t = line.trim()
-      if (t.startsWith(want) && t.length > want.length) return t.slice(want.length)
-    }
-  } catch { /* no file: the unlock screen asks */ }
-  return ''
-}
+// Notifications from the console page: only a trusted Teapot console may ask.
+ipcMain.on('notify', (e, n) => {
+  const from = (e.senderFrame && e.senderFrame.url) || ''
+  if (!trustedConsole(from) || !n || typeof n !== 'object') return
+  notifyNeed({ kind: String(n.kind || ''), service: String(n.service || ''), env: String(n.env || ''), detail: String(n.detail || '') })
+})
 
 app.whenReady().then(async () => {
   if (!gotLock) return // a second launch only hands its URL to the running window
@@ -225,15 +290,14 @@ app.whenReady().then(async () => {
     await win.loadURL(url)
     return true
   })
-  const saved = savedPassphrase()
-  if (saved) {
-    try {
-      const url = await startDaemon(saved)
-      await win.loadURL(url)
-      maybeShoot()
-    } catch (e) {
-      process.stderr.write('auto-unlock failed: ' + e.message + '\n')
-    }
+  // Keychain first (`teapot unlock --remember`): the trusted binary reads it; if
+  // there's no entry, the unlock screen stays up and asks.
+  try {
+    const url = await startDaemon(null)
+    await win.loadURL(url)
+    maybeShoot()
+  } catch (e) {
+    process.stderr.write('keychain unlock: ' + e.message + '\n')
   }
 })
 

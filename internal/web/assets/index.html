@@ -119,7 +119,7 @@
 <body>
 <header>
   <img class="logo" src="/icon.png" alt=""><b>Teapot</b>
-  <span class="chip">vault unlocked</span>
+  <span class="chip" id="vchip">vault unlocked</span>
   <span class="mut" id="status" style="margin-left:4px"></span>
   <span id="stops" style="display:inline-flex;gap:6px;margin-left:10px;flex-wrap:wrap"></span>
   <button class="hdrbtn" onclick="openEnvs()" title="Environments shared by all services" aria-label="Environments"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg>Environments</button>
@@ -138,6 +138,7 @@
     <div id="rail"></div>
   </div>
   <main>
+    <div id="lockbox"></div>
     <div id="banner"></div>
     <div id="svchead" style="margin-bottom:14px"></div>
     <div class="tabs">
@@ -213,7 +214,35 @@ async function load(){
   document.getElementById('status').textContent = STATE.services.length+' services';
   if(!CUR && STATE.services.length) CUR = (FOCUS && svc(FOCUS.service)) ? FOCUS.service : STATE.services[0].name;
   const ap = STATE.pendings.length; document.getElementById('apcount').innerHTML = ap?`<span class="pill pa">${ap}</span>`:'';
-  setEnvs(); renderRail(); renderBanner(); renderHead(); renderTab(); tickTTL(); renderStops();
+  setEnvs(); renderRail(); renderLock(); renderBanner(); renderHead(); renderTab(); tickTTL(); renderStops(); notifyNew();
+}
+// Idle lock: the vault forgot its key — show the unlock form. Otherwise warn while
+// the passphrase still sits in a plain file. Rebuilt only on change (keeps typing).
+function renderLock(){
+  const L=STATE.lock||{}, el=document.getElementById('lockbox'), chip=document.getElementById('vchip');
+  chip.textContent=L.locked?'vault locked':'vault unlocked';
+  chip.style.background=L.locked?'var(--warn-bg)':''; chip.style.color=L.locked?'var(--warn)':'';
+  const sig=JSON.stringify(L); if(el._sig===sig) return; el._sig=sig;
+  if(L.locked) el.innerHTML=`<div class="card banner"><h3>Teapot is locked</h3><div class="item"><span>Nothing happened for a while, so Teapot forgot the vault key. Agents wait until you unlock.</span><input id="unlockpw" type="password" placeholder="Vault passphrase" autocomplete="off" style="flex:1;min-width:170px" onkeydown="if(event.key==='Enter')unlockVault(false)"><button class="go" onclick="unlockVault(false)">Unlock</button>${L.keychain?'<button class="lt" onclick="unlockVault(true)">Use keychain</button>':''}</div></div>`;
+  else if(L.legacy_file) el.innerHTML=`<div class="card banner"><h3>Your passphrase is stored in a plain file</h3><div class="item"><span>Any program running as you can read it. Move it into the OS keychain — Teapot checks it, stores it, and then deletes the file.</span><button class="go" onclick="toKeychain()">Move to keychain</button></div></div>`;
+  else el.innerHTML='';
+  if(L.locked){ const i=document.getElementById('unlockpw'); if(i) i.focus(); }
+}
+async function unlockVault(kc){ const i=document.getElementById('unlockpw'), p=i?i.value:'';
+  if(!kc && !p){ if(i) i.focus(); return; }
+  try{ await api('POST','/api/unlock',kc?{keychain:true}:{passphrase:p}); }catch(e){ toast(e.message.trim()); if(i){ i.select(); i.focus(); } return; }
+  if(i) i.value=''; toast('Unlocked'); load(); }
+async function toKeychain(){ try{ await api('POST','/api/passphrase-to-keychain',{}); }catch(e){ toast(e.message.trim()); return; } toast('Moved to the keychain — the plain file is deleted'); load(); }
+// Desktop app: tell it about each new request so it can notify while the window
+// isn't focused (it decides; a browser has no window.teapot and nothing happens).
+let SEEN=null;
+function notifyNew(){
+  const items=[...STATE.needs.map(n=>({kind:n.kind,service:n.service,env:n.env,detail:n.kind==='secret'?n.secret:(n.host||'')})),
+    ...STATE.pendings.map(p=>({kind:'approval',service:p.service,env:p.env,detail:p.method==='SSH'||p.method==='SQL'||p.method==='WINRM'?(p.code||'').replace(/^(ssh|sql|winrm): /,''):p.method+' '+p.host}))];
+  const keys=items.map(i=>[i.kind,i.service,i.env,i.detail].join('|'));
+  const tp=window.teapot;
+  if(SEEN && tp && typeof tp.notify==='function') items.forEach((it,i)=>{ if(!SEEN.has(keys[i])) tp.notify(it); });
+  SEEN=new Set(keys);
 }
 // Stop switch per environment: while stopped, every agent call into it is refused.
 function renderStops(){
@@ -281,7 +310,7 @@ function renderBanner(){
   // Rebuild only when the needs/approvals change (the 3 s poll must never reset a
   // form being filled in); if it must rebuild, carry over what was typed.
   const sig=JSON.stringify([STATE.needs,STATE.pendings,STATE.environments]);
-  document.querySelector('main').classList.toggle('blocked', parts.length>0); // hide the unrelated page below
+  document.querySelector('main').classList.toggle('blocked', parts.length>0 || !!(STATE.lock&&STATE.lock.locked)); // hide the unrelated page below
   if(el._sig!==sig){ el._sig=sig;
     const kept={}; el.querySelectorAll('input,select,textarea').forEach(f=>{ if(f.id) kept[f.id]=f.type==='checkbox'||f.type==='radio'?{c:f.checked}:{v:f.value}; });
     el.innerHTML = parts.length ? `<div class="card banner"><h3>Teapot needs you to continue</h3>${parts.join('')}</div>` : '';

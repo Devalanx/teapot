@@ -62,42 +62,105 @@ type Vault struct {
 	meta    map[string]string // Teapot's own small values (the audit head): not secrets, never masked
 	pass    string            // to re-derive the key if the vault file is replaced
 	last    []byte            // blob last loaded or saved — reload when the file differs
+	locked  bool              // Lock forgot the key: reads see nothing, writes fail
 }
 
 // ErrLocked is returned when the passphrase does not decrypt the existing vault.
 var ErrLocked = errors.New("vault: wrong passphrase or corrupt data")
 
+// ErrSealed is returned by writes while the vault is locked (see Lock).
+var ErrSealed = errors.New("vault: locked — unlock Teapot first")
+
 // Open unlocks (or initializes) the vault at persist with passphrase. An empty
 // store is created on first use; an existing store is decrypted, and a wrong
 // passphrase returns ErrLocked. All loaded values are registered with red.
 func Open(persist Persister, passphrase string, red Registrar) (*Vault, error) {
-	if passphrase == "" {
-		return nil, errors.New("vault: empty passphrase")
-	}
-	blob, err := persist.Load()
-	if err != nil {
-		return nil, fmt.Errorf("vault: load: %w", err)
-	}
-	v := &Vault{persist: persist, red: red, secrets: map[string]record{}, meta: map[string]string{}, pass: passphrase}
-
-	if len(blob) == 0 {
-		v.salt = make([]byte, saltLen)
-		if _, err := rand.Read(v.salt); err != nil {
-			return nil, err
-		}
-		if v.key, err = deriveKey(passphrase, v.salt); err != nil {
-			return nil, err
-		}
-		if err := v.flush(); err != nil { // write an empty, valid vault
-			return nil, err
-		}
-		return v, nil
-	}
-
-	if err := v.load(blob); err != nil {
+	v := &Vault{persist: persist, red: red}
+	if err := v.open(passphrase); err != nil {
 		return nil, err
 	}
 	return v, nil
+}
+
+// open decrypts (or initializes) the store with passphrase into v. On error v's
+// key, secrets and passphrase are left as they were. Caller holds v.mu (or is Open).
+func (v *Vault) open(passphrase string) error {
+	if passphrase == "" {
+		return errors.New("vault: empty passphrase")
+	}
+	blob, err := v.persist.Load()
+	if err != nil {
+		return fmt.Errorf("vault: load: %w", err)
+	}
+	n := &Vault{persist: v.persist, red: v.red, secrets: map[string]record{}, meta: map[string]string{}, pass: passphrase}
+	if len(blob) == 0 {
+		n.salt = make([]byte, saltLen)
+		if _, err := rand.Read(n.salt); err != nil {
+			return err
+		}
+		if n.key, err = deriveKey(passphrase, n.salt); err != nil {
+			return err
+		}
+		if err := n.flush(); err != nil { // write an empty, valid vault
+			return err
+		}
+	} else if err := n.load(blob); err != nil {
+		return err
+	}
+	v.key, v.salt, v.secrets, v.meta, v.pass, v.last, v.locked = n.key, n.salt, n.secrets, n.meta, n.pass, n.last, false
+	return nil
+}
+
+// Lock forgets the key, the passphrase and every decrypted value (idle lock).
+// Until Unlock, reads see no secrets and writes return ErrSealed. Values already
+// registered with the redactor stay masked.
+func (v *Vault) Lock() {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	clear(v.key)
+	v.key, v.pass, v.secrets, v.meta, v.last, v.locked = nil, "", map[string]record{}, map[string]string{}, nil, true
+}
+
+// Unlock re-opens a locked vault with passphrase; a wrong one returns ErrLocked
+// and the vault stays locked. Unlocking an unlocked vault just checks passphrase.
+func (v *Vault) Unlock(passphrase string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if !v.locked {
+		if !v.verify(passphrase) {
+			return ErrLocked
+		}
+		return nil
+	}
+	return v.open(passphrase)
+}
+
+// Locked reports whether Lock forgot the key.
+func (v *Vault) Locked() bool {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.locked
+}
+
+// Verify reports whether passphrase opens the stored vault, without changing
+// anything (works locked or unlocked).
+func (v *Vault) Verify(passphrase string) bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.verify(passphrase)
+}
+
+func (v *Vault) verify(passphrase string) bool {
+	if passphrase == "" {
+		return false
+	}
+	blob, err := v.persist.Load()
+	if err != nil || len(blob) < minHeader {
+		return false
+	}
+	t := &Vault{} // no redactor: nothing to register for a check
+	t.pass = passphrase
+	return t.load(blob) == nil
 }
 
 // load decrypts blob into the in-memory set (replacing it) and registers every
@@ -145,6 +208,9 @@ func (v *Vault) load(blob []byte) error {
 // refresh reloads when another process changed the vault file. Caller holds v.mu.
 // ponytail: reads the small vault file on each access; cache by mtime if it grows.
 func (v *Vault) refresh() {
+	if v.locked {
+		return
+	}
 	blob, err := v.persist.Load()
 	if err != nil || len(blob) == 0 || bytes.Equal(blob, v.last) {
 		return
@@ -157,6 +223,9 @@ type Locker interface{ Lock() (func(), error) }
 
 // write runs fn on the latest vault under the cross-process lock, then saves.
 func (v *Vault) write(fn func()) error {
+	if v.locked {
+		return ErrSealed
+	}
 	if l, ok := v.persist.(Locker); ok {
 		unlock, err := l.Lock()
 		if err != nil {

@@ -87,5 +87,7 @@ else
 fi
 
 say "Done. Restart Claude Code sessions so they load Teapot."
+echo "   So Teapot unlocks without you typing the passphrase each time, run once:"
+echo "     $BIN/teapot unlock --remember    (stores it in the OS keychain, not a file)"
 echo "   Your vault isn't copied: set up servers and secrets again on this machine"
 echo "   (agents ask for them as they need them)."

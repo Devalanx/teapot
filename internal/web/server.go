@@ -32,8 +32,11 @@ import (
 // URL hash; never sent to the server.
 func FocusFragment(n engine.Need) string {
 	detail := n.Secret
-	if n.Kind == "host" || n.Kind == "ssh" || n.Kind == "api" {
+	switch n.Kind {
+	case "host", "ssh", "api":
 		detail = n.Host
+	case "approval": // the console ignores it; the desktop app's notification shows it
+		detail = n.Code
 	}
 	parts := []string{n.Kind, n.Service, n.Env, detail}
 	for i, p := range parts {
@@ -49,8 +52,9 @@ type Server struct {
 	mux   *http.ServeMux
 	base  string // http://127.0.0.1:PORT/
 
-	mu    sync.Mutex
-	codes map[string]time.Time // one-time launch code → expiry
+	mu     sync.Mutex
+	codes  map[string]time.Time // one-time launch code → expiry
+	unlock Unlock               // keychain + legacy file, see lock.go
 }
 
 const codeTTL = 2 * time.Minute
@@ -183,6 +187,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/envs", s.guard(s.handleEnvs))
 	s.mux.HandleFunc("POST /api/env-stop", s.guard(s.handleEnvStop))
 	s.mux.HandleFunc("GET /api/audit/export", s.guard(s.handleAuditExport)) // read-only: the audit log is never deletable here
+	s.mux.HandleFunc("POST /api/unlock", s.guard(s.handleUnlock))
+	s.mux.HandleFunc("POST /api/passphrase-to-keychain", s.guard(s.handlePassphraseToKeychain))
 }
 
 // guard enforces loopback origin + the session token on API routes.
@@ -197,6 +203,9 @@ func (s *Server) guard(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if r.Method != http.MethodGet { // a human action (not the page's poll) postpones the idle lock
+			s.eng.Touch()
+		}
 		next(w, r)
 	}
 }
