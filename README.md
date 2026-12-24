@@ -90,6 +90,9 @@ Teapot ships SSH, HTTP, SQL and WinRM. Other protocols come as add-ons.
   with a secret attached, and SSH logins can never be sent over HTTP.
 - Login flows that mint short-lived tokens run on their own — the agent just calls
   the API.
+- **One record per API, across agent sessions.** Teapot knows an API by its host and
+  path, so two agents calling the same endpoint under different names land on the
+  same service and record, and are told the name Teapot uses.
 
 #### More ways to log in to an API
 
@@ -198,8 +201,10 @@ Approve once, for the session, for a few minutes, or always — or deny.
 - See at a glance how many servers and APIs live in each environment.
 
 ### A desktop app that stays out of the way
-- **Setup forms appear only when needed** — when the agent reaches a server Teapot
-  doesn't know yet.
+- **Requests pop up in the corner** — when the agent reaches a server Teapot doesn't
+  know yet, or needs your approval, a small window slides up from the bottom-right
+  corner with only the fields that request needs. Save or approve and it closes;
+  "Open Teapot" opens the full window.
 - Search, one **+ New** button for servers, databases, Windows servers and APIs, services grouped
   by type.
 - Per-server **Users** tab: login method, environment and trust level at a glance;
@@ -214,7 +219,7 @@ Teapot's own files and your private keys — so the safe path is also the only p
 > **Know the limit.** The agent runs as your OS user. The guard hook and the
 > agent's file-permission rules keep it away from Teapot's vault and your keys,
 > but a determined process running as you can always read your own files. For
-> hard isolation, run Teapot under a separate OS user (on the roadmap).
+> hard isolation on Linux, use [hardened mode](#hardened-mode-linux).
 
 ---
 
@@ -241,16 +246,28 @@ Teapot's own files and your private keys — so the safe path is also the only p
 
 ## Get started
 
-Install the command-line tool with your package manager, then connect it to Claude Code:
+**1. Install Teapot**
+
+| | |
+|---|---|
+| macOS, Linux (Homebrew) | `brew install devalanx/tap/teapot` |
+| Windows | `winget install Devalanx.Teapot` |
+| Debian, Ubuntu | download the `.deb` from the [releases page](https://github.com/Devalanx/teapot/releases), then `sudo apt install ./teapot_*.deb` |
+| Fedora, RHEL | download the `.rpm` from the [releases page](https://github.com/Devalanx/teapot/releases), then `sudo dnf install ./teapot-*.rpm` |
+
+**2. Connect it to Claude Code**
 
 ```sh
-brew install devalanx/tap/teapot        # macOS, Linux
-winget install Devalanx.Teapot          # Windows
-teapot setup                            # skill, guard hook, deny rules, MCP server
+teapot setup
 ```
 
-`.deb` and `.rpm` packages are on the [releases page](https://github.com/Devalanx/teapot/releases).
-Without the desktop app, Teapot opens its window in Chrome/Chromium (or your browser).
+This installs the `teapot` skill, the guard hook that sends SSH and credentialed API
+calls through Teapot, deny rules that keep agents away from the vault and `~/.ssh`,
+and registers the MCP server. Needs python3 for the guard hook. Safe to re-run.
+Restart open Claude Code sessions afterwards.
+
+The packages hold the command-line tool only. Without the desktop app, Teapot opens
+its window in Chrome/Chromium (or your browser).
 
 From source, with the desktop app (Linux):
 
@@ -320,7 +337,7 @@ data stays in `/var/lib/teapot` and it prints how to move it home; `--purge` del
 Answers: `allow`, `ask` (user is approving — retry), `setup` (user is filling in the
 setup form — retry), `deny`.
 
-**CLI:** `teapot mcp`, `teapot ui`, `teapot unlock --remember|--forget`, `teapot ssh add|key|password|run`,
+**CLI:** `teapot setup`, `teapot version`, `teapot mcp`, `teapot ui`, `teapot unlock --remember|--forget`, `teapot ssh add|key|password|run`,
 `teapot secret set`, `teapot allow`, `teapot auth`, `teapot services`, `teapot log`,
 `teapot export curl|postman`, `teapot hardened install|uninstall|status`, `teapot daemon`.
 
@@ -331,47 +348,9 @@ account = that folder's path.
 **Build & test:** `go build ./...` · `go test -race ./...` (includes an in-process SSH
 server and fuzz tests for masking and command classification).
 
-**Design docs:** [`docs/REDESIGN.md`](docs/REDESIGN.md) (design and threat model),
-[`docs/ROADMAP.md`](docs/ROADMAP.md).
+**Design doc:** [`docs/REDESIGN.md`](docs/REDESIGN.md) (design and threat model).
 
 </details>
-
----
-
-## Roadmap
-
-**Coming next**
-- [ ] One shared Teapot process — approvals and setup prompts reach you in any window
-- [x] APIs with the same guided setup as SSH
-- [ ] Per-user access for APIs
-- [ ] Permissions per agent and project — who may use which server, user or command
-- [ ] Environment tags (e.g. `customer-x`, `eu`)
-- [x] Database access — safe queries on Postgres, MySQL and SQL Server
-- [x] Windows servers — PowerShell over WinRM
-- [ ] WinRM: JEA endpoints, Kerberos
-
-**Security**
-- [ ] Run Teapot as a separate OS user, so the agent can't read its files at all
-- [ ] Change the vault passphrase from the app
-- [ ] Unlock with the OS keychain instead of a passphrase file
-- [ ] Re-confirm a changed server key from the app
-- [ ] Tamper-evident audit log and rate limits
-
-**SSH**
-- [ ] Jump hosts / bastions and port forwarding
-- [ ] ssh-agent and SSH certificates
-- [ ] Run a command across many servers at once
-- [ ] Live, streaming sessions for long-running commands
-
-**More services**
-- [ ] OAuth2, AWS, GCP, mTLS authentication
-- [ ] Kubernetes, Git, SMTP and cloud CLIs (`aws`, `gcloud`, `az`)
-- [ ] Import existing Postman collections
-
-**App**
-- [ ] Packaged installers for Linux, macOS and Windows
-- [ ] Desktop notifications when something is waiting for you
-- [ ] Usage dashboard
 
 ---
 
