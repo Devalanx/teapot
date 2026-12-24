@@ -48,13 +48,14 @@ type secretDTO struct {
 
 // engineNeed mirrors engine.Need for JSON (kept local to avoid leaking the type).
 type engineNeed struct {
-	Kind    string   `json:"kind"`
-	Service string   `json:"service"`
-	Env     string   `json:"env"`
-	Secret  string   `json:"secret,omitempty"`
-	Host    string   `json:"host,omitempty"`
-	Code    string   `json:"code,omitempty"`
-	Secrets []string `json:"secrets,omitempty"`
+	Kind    string            `json:"kind"`
+	Service string            `json:"service"`
+	Env     string            `json:"env"`
+	Secret  string            `json:"secret,omitempty"`
+	Host    string            `json:"host,omitempty"`
+	Code    string            `json:"code,omitempty"`
+	Secrets []string          `json:"secrets,omitempty"`
+	Auth    *engine.AuthGuess `json:"auth,omitempty"`
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
@@ -266,11 +267,11 @@ func (s *Server) handleAllow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAPISetup(w http.ResponseWriter, r *http.Request) {
-	var b struct{ Service, Env, Host, Mode, Key, Secret, Value, Access string }
+	var b engine.APISetup
 	if !decode(w, r, &b) {
 		return
 	}
-	if err := s.eng.SetupAPI(b.Service, b.Env, b.Host, b.Mode, b.Key, b.Secret, b.Value, b.Access); err != nil {
+	if err := s.eng.SetupAPI(b); err != nil {
 		httpErr(w, err)
 		return
 	}
