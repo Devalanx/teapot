@@ -5,20 +5,31 @@ package httpexec
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 )
 
 // Request is a ready-to-send HTTP request: secrets are already injected into
-// Headers by the engine, the host is already allowlist-checked.
+// Headers by the engine, the host is already allowlist-checked. TLS (pinned
+// certificate, private CA, client certificate) and Dial (jump hosts) are optional;
+// either one gets the request its own transport, closed after the call.
 type Request struct {
 	Method  string
 	URL     string
 	Headers map[string]string
 	Body    string
+	TLS     *tls.Config
+	Dial    DialFunc
 }
+
+// DialFunc opens a connection, e.g. through SSH jump hosts.
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // Response is the raw (un-redacted) result. The engine redacts Body before it
 // leaves Teapot.
@@ -74,7 +85,18 @@ func (e *Executor) Do(ctx context.Context, r Request) (*Response, error) {
 	for k, v := range r.Headers {
 		req.Header.Set(k, v)
 	}
-	resp, err := e.client.Do(req)
+	client := e.client
+	if r.TLS != nil || r.Dial != nil {
+		tr := &http.Transport{Proxy: http.ProxyFromEnvironment, TLSClientConfig: r.TLS, ForceAttemptHTTP2: true,
+			TLSHandshakeTimeout: 10 * time.Second}
+		if r.Dial != nil {
+			tr.Proxy = nil // through a jump host the dialer is the only way out
+			tr.DialContext = r.Dial
+		}
+		defer tr.CloseIdleConnections()
+		client = &http.Client{Transport: tr, Timeout: e.client.Timeout, CheckRedirect: noRedirects}
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -88,4 +110,31 @@ func (e *Executor) Do(ctx context.Context, r Request) (*Response, error) {
 		h[k] = resp.Header.Get(k)
 	}
 	return &Response{Status: resp.StatusCode, Headers: h, Body: b}, nil
+}
+
+// FetchCert does a TLS handshake with addr (no HTTP request, so no credential is
+// sent) and returns the server's leaf certificate for the human to confirm and pin.
+// Nothing is verified here. dial nil = a direct connection.
+func FetchCert(ctx context.Context, addr, serverName string, dial DialFunc) (*x509.Certificate, error) {
+	if dial == nil {
+		var d net.Dialer
+		dial = d.DialContext
+	}
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	c, err := dial(ctx, "tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	// Reading the certificate to show it, not trusting it: the pin is what's checked later.
+	tc := tls.Client(c, &tls.Config{ServerName: serverName, InsecureSkipVerify: true, MinVersion: tls.VersionTLS12}) //nolint:gosec
+	if err := tc.HandshakeContext(ctx); err != nil {
+		return nil, err
+	}
+	certs := tc.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return nil, errors.New("server sent no certificate")
+	}
+	return certs[0], nil
 }
