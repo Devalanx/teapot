@@ -85,12 +85,23 @@ func TestTouchesWinCredentials(t *testing.T) {
 		`$s | ConvertFrom-SecureString`, `Get-Credential`, `cmdkey /list`, `Get-Content C:\Windows\Panther\unattend.xml`,
 		`vaultcmd /listcreds:"Windows Credentials"`, `Invoke-Mimikatz`, `rundll32 comsvcs.dll MiniDump`,
 		`Get-Process lsass`, `Export-PfxCertificate -Cert x`, `Get-Content C:\x\db.kdbx`, `Get-Content .env`,
+		// wildcards can name any credential file
+		`Get-Content C:\Windows\Panther\unattend.*`, `gc C:\Windows\Panther\Unattend.x?l`,
+		`Get-ChildItem C:\Users\*\.s*\id_*`, `Select-String -Path C:\inetpub\*\w*.config -Pattern pass`,
+		`Copy-Item C:\x\[a-z]*.xml D:\`,
+		// more credential stores
+		`Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'`, `Get-LapsADPassword -Identity pc1`,
+		`Get-ADComputer pc1 -Properties ms-Mcs-AdmPwd`, `Get-BitLockerVolume`, `(Get-BitLockerVolume C:).KeyProtector`,
+		`Get-Content $env:APPDATA\Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt`,
+		`Get-Content C:\inetpub\wwwroot\web.config`, `Select-String -Path \\dc\SYSVOL\x\Groups.xml -Pattern cpassword`,
+		`Get-ChildItem $env:APPDATA\Microsoft\Protect`, `Get-ChildItem $env:LOCALAPPDATA\Microsoft\Vault`,
+		`Get-ChildItem $env:APPDATA\Microsoft\Credentials`,
 	} {
 		if !TouchesWinCredentials(s) {
 			t.Errorf("should touch credentials: %q", s)
 		}
 	}
-	for _, s := range []string{"Get-Service", "Get-Process | Sort-Object CPU", "Test-Path C:\\temp"} {
+	for _, s := range []string{"Get-Service", "Get-Process | Sort-Object CPU", "Test-Path C:\\temp", "Get-Content C:\\logs\\app.log"} {
 		if TouchesWinCredentials(s) {
 			t.Errorf("false positive: %q", s)
 		}
@@ -123,4 +134,17 @@ func FuzzClassifyPowerShell(f *testing.F) {
 			t.Fatalf("read not starting with a read command: %q", s)
 		}
 	})
+}
+
+// PSWindowsUpdate's Get- cmdlets install, hide and schedule: writes.
+func TestPSWindowsUpdateIsWrite(t *testing.T) {
+	for _, s := range []string{"Get-WindowsUpdate", "Get-WindowsUpdate -Hide -KBArticleID KB1", "Get-WUInstall -AcceptAll",
+		"Get-WUList", "Get-WindowsUpdate -ScheduleJob 2030-01-01", "Get-WindowsUpdateLog -LogPath C:\\x.log", "Get-WindowsUpdateLog -L:C:\\x.log"} {
+		if got, _ := ClassifyPowerShell(s, nil); got != Write {
+			t.Errorf("%q: %v", s, got)
+		}
+	}
+	if got, _ := ClassifyPowerShell("Get-WindowsUpdateLog -ETLPath C:\\x", nil); got != Read {
+		t.Errorf("no -LogPath: %v", got)
+	}
 }

@@ -59,8 +59,22 @@ func (winrmConnector) Classify(ep Endpoint, req ConnRequest) (Classification, er
 	if s := ep.Config["read_only"]; s != "" {
 		ro = strings.Split(s, "\n")
 	}
-	eff, err := policy.ClassifyPowerShell(req.Text, ro) // the script only: stdin can't run (AC-46a)
-	return Classification{Effect: eff, TouchesCreds: policy.TouchesWinCredentials(req.Text)}, err
+	eff, err := policy.ClassifyPowerShell(req.Text, ro)
+	creds := policy.TouchesWinCredentials(req.Text) || policy.TouchesWinCredentials(req.Stdin)
+	// Stdin is data, but the script chooses what to do with it. With stdin set:
+	//   - a script that may run it as code (iex, script blocks, & or ., a shell…),
+	//     or stdin naming a delete command, is a Delete;
+	//   - a script that reads $TeapotStdin at all is at least a Write and touches
+	//     credentials (stdin may pick the path it reads), so it asks below Full.
+	if req.Stdin != "" {
+		if policy.PSRunsStdin(req.Text) || policy.PSHasDeleteWord(req.Stdin) {
+			eff = policy.Delete
+		}
+		if policy.PSUsesStdin(req.Text) {
+			eff, creds = max(eff, policy.Write), true
+		}
+	}
+	return Classification{Effect: eff, TouchesCreds: creds}, err
 }
 
 func (winrmConnector) Secrets(Endpoint, ConnRequest) []string { return []string{WinRMPasswordName} }
@@ -199,11 +213,13 @@ func (e *Engine) winrmErrMsg(cr connResult, r WinRMRequest, w *store.WinRMEndpoi
 	return "winrm error: " + cr.ErrMsg
 }
 
-// winrmCode is the approval/activity key: the exact script and stdin template, masked.
+// winrmCode is the approval/activity key and what the human sees: the exact
+// script and stdin template, masked. With stdin, the header gives both lengths so
+// the split is unambiguous (a script can't fake a "stdin" part).
 func (e *Engine) winrmCode(r WinRMRequest) string {
 	c := "winrm: " + r.Script
 	if r.Stdin != "" {
-		c += "\nstdin: " + r.Stdin
+		c = fmt.Sprintf("winrm (script %d bytes, stdin %d bytes): %s\nstdin: %s", len(r.Script), len(r.Stdin), r.Script, r.Stdin)
 	}
 	return e.red.Mask(c)
 }

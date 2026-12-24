@@ -158,12 +158,62 @@ func TestWinRMGuardedWriteAsks(t *testing.T) {
 	}
 }
 
-// AC-46a: stdin is never classified; it reaches the runner exactly.
+// AC-46a: stdin a script doesn't read reaches the runner exactly, unclassified as code.
 func TestWinRMStdinIsNotClassified(t *testing.T) {
 	e, f := winrmEngine(t, "guarded")
-	r := winrmRun(t, e, WinRMRequest{Script: "Get-Date", Stdin: "Remove-Item C:\\x"})
-	if r.Decision != "allow" || f.n() != 1 || f.calls[0].R.Stdin != "Remove-Item C:\\x" || f.calls[0].R.Script != "Get-Date" {
+	r := winrmRun(t, e, WinRMRequest{Script: "Get-Date", Stdin: "hello world"})
+	if r.Decision != "allow" || f.n() != 1 || f.calls[0].R.Stdin != "hello world" || f.calls[0].R.Script != "Get-Date" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// Stdin can't pick a read's target or carry code past the classifier.
+func TestWinRMStdinClassified(t *testing.T) {
+	ep := Endpoint{Config: map[string]string{}}
+	for _, c := range []struct {
+		script, stdin string
+		eff           policy.Effect
+		creds         bool
+	}{
+		{`Get-Content -Path $TeapotStdin`, `C:\Windows\Panther\unattend.xml`, policy.Write, true},
+		{`Get-Content -Path $TeapotStdin`, `C:\logs\app.log`, policy.Write, true},
+		{`Get-Variable Teapot* -ValueOnly | Get-Content`, `C:\x`, policy.Write, true},
+		{`Invoke-Expression $TeapotStdin`, `Restart-Service x`, policy.Delete, true},
+		{`iex $TeapotStdin`, `Get-Date`, policy.Delete, true},
+		{`& ([scriptblock]::Create($TeapotStdin))`, `Get-Date`, policy.Delete, true},
+		{`$TeapotStdin | powershell -`, `Get-Date`, policy.Delete, true},
+		{`$TeapotStdin | cmd`, `dir`, policy.Delete, true},
+		{`Get-Date`, `Remove-Item -Recurse C:\data`, policy.Delete, false},
+		{`Get-Date`, `C:\Windows\Panther\unattend.xml`, policy.Read, true},
+		{`Get-Date`, `plain data`, policy.Read, false},
+		{`Get-Content $TeapotStdin`, ``, policy.Read, false},
+	} {
+		cl, err := winrmConnector{}.Classify(ep, ConnRequest{Text: c.script, Stdin: c.stdin})
+		if err != nil || cl.Effect != c.eff || cl.TouchesCreds != c.creds {
+			t.Errorf("%q / %q: got %v creds=%v %v, want %v creds=%v", c.script, c.stdin, cl.Effect, cl.TouchesCreds, err, c.eff, c.creds)
+		}
+	}
+	// End to end: "open" no longer runs a delete smuggled through stdin.
+	e, f := winrmEngine(t, "open")
+	if r := winrmRun(t, e, WinRMRequest{Script: "Invoke-Expression $TeapotStdin", Stdin: `Remove-Item -Recurse C:\data`}); r.Decision != "ask" || f.n() != 0 {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A script holding "\nstdin: …" is not the same request as script + stdin.
+func TestWinRMCodeUnambiguous(t *testing.T) {
+	e, _ := winrmEngine(t, "ask")
+	a := e.winrmCode(WinRMRequest{Script: "Restart-Service a\nstdin: b"})
+	b := e.winrmCode(WinRMRequest{Script: "Restart-Service a", Stdin: "b"})
+	c := e.winrmCode(WinRMRequest{Script: "Restart-Service a\nstdin: b", Stdin: "c"})
+	d := e.winrmCode(WinRMRequest{Script: "Restart-Service a", Stdin: "b\nstdin: c"})
+	if a == b || c == d || !strings.Contains(b, "Restart-Service a") || !strings.Contains(b, "stdin: b") {
+		t.Fatalf("%q %q %q %q", a, b, c, d)
+	}
+	r := winrmRun(t, e, WinRMRequest{Script: "Restart-Service a", Stdin: "b"})
+	e.Approve(r.PendingID, "session", 0)
+	if r := winrmRun(t, e, WinRMRequest{Script: "Restart-Service a\nstdin: b"}); r.Decision != "ask" {
+		t.Fatal("approval for script+stdin covered a different script")
 	}
 }
 

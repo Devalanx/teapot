@@ -50,10 +50,8 @@ func ClassifyPowerShell(script string, readOnly []string) (Effect, error) {
 		return Write, ErrEmptyScript
 	}
 	// Delete words count anywhere, quoted text included: iex 'rm x' deletes.
-	for _, w := range psWord.FindAllString(strings.ToLower(s), -1) {
-		if psDeleteWord(strings.TrimLeft(w, "-")) {
-			return Delete, nil
-		}
+	if PSHasDeleteWord(s) {
+		return Delete, nil
 	}
 	segs, write, ok := psSplit(s)
 	if !ok {
@@ -68,7 +66,7 @@ func ClassifyPowerShell(script string, readOnly []string) (Effect, error) {
 	}
 	for _, seg := range segs {
 		f := strings.Fields(seg)
-		if len(f) == 0 || !psReadCmd(strings.ToLower(f[0]), ro) {
+		if len(f) == 0 || !psReadCmd(strings.ToLower(f[0]), ro) || psWriteCmd(strings.ToLower(f[0]), f[1:]) {
 			return Write, nil
 		}
 		for _, a := range f[1:] {
@@ -78,6 +76,63 @@ func ClassifyPowerShell(script string, readOnly []string) (Effect, error) {
 		}
 	}
 	return Read, nil
+}
+
+// PSHasDeleteWord reports whether text names a delete command anywhere, quoted
+// text included. Also run over stdin: a script can run its stdin.
+func PSHasDeleteWord(text string) bool {
+	for _, w := range psWord.FindAllString(strings.ToLower(psNorm.Replace(text)), -1) {
+		if psDeleteWord(strings.TrimLeft(w, "-")) {
+			return true
+		}
+	}
+	return false
+}
+
+// psWriteCmd: Get- cmdlets that change the machine. PSWindowsUpdate's Get-WU* and
+// Get-WindowsUpdate install, hide or schedule through many switches, so all are
+// writes; Get-WindowsUpdateLog -LogPath writes a file there.
+func psWriteCmd(w string, args []string) bool {
+	if w == "get-windowsupdate" || strings.HasPrefix(w, "get-wu") {
+		return true
+	}
+	if w != "get-windowsupdatelog" {
+		return false
+	}
+	for _, a := range args {
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		a = strings.ToLower(strings.TrimLeft(a, "-"))
+		if i := strings.IndexByte(a, ':'); i >= 0 {
+			a = a[:i]
+		}
+		if a != "" && strings.HasPrefix("logpath", a) {
+			return true
+		}
+	}
+	return false
+}
+
+// psStdinRef: the script can reach $TeapotStdin — by name, or through the
+// variable provider (Get-Variable Teapot*, gv, variable:, PSVariable).
+var psStdinRef = regexp.MustCompile(`(?i)teapotstdin|variable|\bgv\b`)
+
+// psRunsCode: ways a script can run a string as code — iex, script blocks,
+// Invoke-Command, the & and . call operators, Add-Type, or another shell or
+// script file it pipes or writes into.
+var psRunsCode = regexp.MustCompile(`(?i)\biex\b|invoke-expression|scriptblock|invokescript|invoke-command|\bicm\b|` +
+	`add-type|start-process|start-job|\bsaps\b|\bstart\s|powershell|\bpwsh\b|\bcmd\b|wscript|cscript|` +
+	`\.(ps1|psm1|bat|cmd|vbs)\b|&|(^|[\s;|({=])\.\s`)
+
+// PSUsesStdin reports whether a script may read $TeapotStdin (best effort).
+func PSUsesStdin(script string) bool { return psStdinRef.MatchString(psNorm.Replace(script)) }
+
+// PSRunsStdin reports whether a script that uses $TeapotStdin may run it as
+// code. Over-matches on purpose: any code-running construct counts.
+func PSRunsStdin(script string) bool {
+	s := psNorm.Replace(script)
+	return psStdinRef.MatchString(s) && psRunsCode.MatchString(s)
 }
 
 func psReadCmd(w string, ro []string) bool {
@@ -167,12 +222,19 @@ func psSplit(s string) (segs []string, write, ok bool) {
 var winCred = regexp.MustCompile(`(?i)(\bsam\b|\bsecurity\b|config\\(sam|security|system)\b|ntds\.dit|\bntdsutil\b|\.ssh\b|` +
 	`convertfrom-securestring|get-credential|get-storedcredential|export-pfxcertificate|\bcmdkey\b|\bvaultcmd\b|` +
 	`unattend(ed)?\.xml|sysprep\.xml|\breg(\.exe)?\s+save\b|\bvssadmin\b|mimikatz|sekurlsa|lsadump|\blsass\b|procdump|comsvcs|` +
-	`\bdpapi\b|protecteddata|\.kdbx\b)`)
+	`\bdpapi\b|protecteddata|\.kdbx\b|winlogon|defaultpassword|get-lapsadpassword|ms-mcs-admpwd|` +
+	`get-bitlockervolume|keyprotector|recoverypassword|consolehost_history|psreadline|web\.config\b|` +
+	`groups\.xml\b|cpassword|microsoft\\(protect|vault|credentials)\b)`)
+
+// winWildRead: a read cmdlet given a wildcard path (unattend.*, .s*\id_*). A
+// wildcard can name any credential file, so it counts as touching credentials.
+var winWildRead = regexp.MustCompile(`(?i)(^|[\s;|({=&])(get-content|gc|cat|type|get-childitem|gci|ls|dir|` +
+	`select-string|sls|copy-item|cp|copy|get-item|gi)(\s[^|;\r\n]*)?[*?\[]`)
 
 // TouchesWinCredentials reports whether a script names a place Windows keeps
 // credentials (AC-47). Best effort, like TouchesCredentials: it can't see a
 // name built at run time; the account's own rights are the real limit.
 func TouchesWinCredentials(script string) bool {
 	s := psNorm.Replace(script)
-	return winCred.MatchString(s) || TouchesCredentials(s)
+	return winCred.MatchString(s) || winWildRead.MatchString(s) || TouchesCredentials(s)
 }
