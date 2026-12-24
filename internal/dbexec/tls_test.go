@@ -20,7 +20,9 @@ func ctx5(t *testing.T) context.Context {
 	return ctx
 }
 
-func req1() Request { return Request{Query: "SELECT 1", Rows: true, MaxRows: 1, MaxBytes: 1 << 10, Timeout: 5 * time.Second} }
+func req1() Request {
+	return Request{Query: "SELECT 1", Rows: true, MaxRows: 1, MaxBytes: 1 << 10, Timeout: 5 * time.Second}
+}
 
 func TestTLSConfigModes(t *testing.T) {
 	if c, err := tlsConfig(TLS{Mode: "disable"}, "h"); c != nil || err != nil {
