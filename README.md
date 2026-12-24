@@ -65,7 +65,7 @@ Teapot sits between the agent and your infrastructure.
 
 ## Features
 
-Teapot ships SSH, HTTP and SQL. Other protocols come as add-ons.
+Teapot ships SSH, HTTP, SQL and WinRM. Other protocols come as add-ons.
 
 ### SSH, done safely
 - **Run commands** on any server — the agent never handles the login.
@@ -117,6 +117,35 @@ Teapot ships SSH, HTTP and SQL. Other protocols come as add-ons.
 > are the database's to solve; Teapot answers for its own checks and for reporting
 > truthfully — for example, a timed-out write is reported as *outcome unknown*.
 
+### Windows servers
+- **PowerShell over WinRM** — the agent sends a script, Teapot logs in for it
+  (NTLM for local or domain accounts, or Basic for local accounts) and returns the
+  output and exit code. Set it up with **+ New → Windows server**.
+- **HTTPS with a pinned certificate** — you confirm the server's certificate once;
+  a change is blocked. Plain HTTP (port 5985) is only allowed through an SSH jump
+  host, so the password never crosses the network unencrypted.
+- **Reads are checked as reads.** A pipeline of `Get-`/`Test-`/`Measure-` cmdlets,
+  `Select-Object`, `Where-Object`, `Format-Table` and the like runs at once on a
+  guarded login; anything else follows the access level, and `Remove-*` always
+  counts as a delete.
+- **Secrets only as data** — `{{secret.NAME}}` goes in `stdin`, which the script
+  reads as the string `$TeapotStdin`; it is never run as code.
+
+```json
+{"service":"dc1","script":"Get-Service -Name Spooler | Select-Object Status"}
+{"service":"dc1","script":"Set-LocalUser -Name svc -Password (ConvertTo-SecureString $TeapotStdin -AsPlainText -Force)","stdin":"{{secret.SVC_PW}}"}
+```
+
+> **Give the agent an account with only the rights it needs** — not an
+> administrator, or a JEA-restricted account. Teapot's read/write check is a
+> convenience on top of those rights, not a replacement: PowerShell can do a lot
+> from a command that looks like a read.
+> **Elevation:** an administrator's WinRM session is already elevated, except for
+> local admin accounts other than the built-in Administrator — Windows filters
+> their token over the network (UAC remote restrictions) unless
+> `LocalAccountTokenFilterPolicy` is set. *Test connection* shows
+> `elevated: True/False`.
+
 ### Secrets that stay secret
 - Encrypted, write-only vault — there is no way for the agent to read a value back.
 - Give the agent a password once and it's stored safely; from then on it only uses
@@ -150,7 +179,7 @@ Approve once, for the session, for a few minutes, or always — or deny.
 ### A desktop app that stays out of the way
 - **Setup forms appear only when needed** — when the agent reaches a server Teapot
   doesn't know yet.
-- Search, one **+ New** button for servers, databases and APIs, services grouped
+- Search, one **+ New** button for servers, databases, Windows servers and APIs, services grouped
   by type.
 - Per-server **Users** tab: login method, environment and trust level at a glance;
   edit or remove in one click.
@@ -215,7 +244,7 @@ Teapot's window opens, you enter the login once, and the agent carries on.
 <summary><b>Technical reference</b> — agent tools, CLI, data, tests</summary>
 
 **Agent tools (MCP):** `list_services`, `ssh_setup`, `ssh_exec`, `ssh_upload`,
-`ssh_download`, `ssh_copy`, `sql_query`, `call`, `secret_set`, `result_read`.
+`ssh_download`, `ssh_copy`, `sql_query`, `winrm_exec`, `call`, `secret_set`,
 Answers: `allow`, `ask` (user is approving — retry), `setup` (user is filling in the
 setup form — retry), `deny`.
 
@@ -245,6 +274,8 @@ server and fuzz tests for masking and command classification).
 - [ ] Permissions per agent and project — who may use which server, user or command
 - [ ] Environment tags (e.g. `customer-x`, `eu`)
 - [x] Database access — safe queries on Postgres, MySQL and SQL Server
+- [x] Windows servers — PowerShell over WinRM
+- [ ] WinRM: JEA endpoints, Kerberos
 
 **Security**
 - [ ] Run Teapot as a separate OS user, so the agent can't read its files at all
