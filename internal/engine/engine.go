@@ -358,9 +358,15 @@ func (e *Engine) RunActivity(ctx context.Context, id int64) (*CallResult, error)
 	case connectorMethod(a.Method):
 		return nil, fmt.Errorf("re-running a %s call from history is not supported yet", a.Method)
 	}
+	injs := make([]store.Injection, 0, len(a.Injections))
+	for _, in := range a.Injections {
+		if !userOnlyMode(in.Mode) { // the service's own auth: callOnce applies it again
+			injs = append(injs, in)
+		}
+	}
 	return e.Call(ctx, CallRequest{
 		Code: a.Code, Service: a.Service, Env: a.Env, Method: a.Method,
-		URL: a.URL, Headers: a.ReqHeaders, Body: a.ReqBody, Injections: a.Injections,
+		URL: a.URL, Headers: a.ReqHeaders, Body: a.ReqBody, Injections: injs,
 	})
 }
 
@@ -694,6 +700,14 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 		return e.deny(r, fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)), nil, nil
 	}
 
+	// oauth2_cc and sigv4 are the human's to set up (AC-27a): an agent passing one
+	// could point a client secret at a token URL of its choosing.
+	for _, in := range r.Injections {
+		if userOnlyMode(in.Mode) {
+			return e.deny(r, fmt.Sprintf("%s auth is set up by the user in Teapot's window, not per call — call without injections and Teapot applies the service's auth", in.Mode)), nil, nil
+		}
+	}
+
 	// Auto-auth: if the agent didn't pass injections, apply the service's configured
 	// default auth. This is what lets the agent call without ever handling a secret.
 	if len(r.Injections) == 0 && svc != nil && svc.Auth != nil {
@@ -749,7 +763,10 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 
 	// Policy gate. An "ask" call is held as a pending approval unless the human has
 	// already approved this exact call (code+env), which is consumed one-shot.
-	effect := policy.EffectForMethod(r.Method)
+	effect, refuse := httpEffect(r, env)
+	if refuse != "" {
+		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: refuse}, false), nil, nil
+	}
 	switch policy.Decide(env.Access, effect) {
 	case policy.Deny:
 		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the environment's access level forbids this call"}, false), nil, nil

@@ -48,6 +48,13 @@ func httpApprovalCode(r CallRequest) string {
 		w(in.Mode)
 		w(in.Key)
 		w(in.Secret)
+		if in.TokenURL+in.Scope+in.ClientAuth+in.Region+in.AWSService != "" { // older calls keep their fingerprint
+			w(in.TokenURL)
+			w(in.Scope)
+			w(in.ClientAuth)
+			w(in.Region)
+			w(in.AWSService)
+		}
 	}
 	return r.Code + "\x00req:" + hex.EncodeToString(h.Sum(nil)[:16])
 }

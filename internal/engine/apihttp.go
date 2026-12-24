@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"github.com/elitesoft/teapot/internal/policy"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -141,4 +142,41 @@ func (e *Engine) transportMsg(err error, rt apiRoute) string {
 		msg += " — the server's certificate CHANGED (possible man-in-the-middle). Do not retry; tell the user to check the certificate again in Teapot."
 	}
 	return msg
+}
+
+// userOnlyMode: auth the human sets up in Teapot's window, never per call (decision 5).
+func userOnlyMode(mode string) bool {
+	m := strings.ToLower(strings.TrimSpace(mode))
+	return m == "oauth2_cc" || m == "sigv4"
+}
+
+const subscriptionMsg = "GraphQL subscriptions are not supported: Teapot sends one request and returns one response"
+
+// httpEffect classifies an HTTP call: GraphQL operations and listed read paths
+// first, then the method (decisions 1, 2). refuse is set for a call Teapot never
+// sends, at any access level.
+func httpEffect(r CallRequest, en store.Env) (eff policy.Effect, refuse string) {
+	m := strings.ToUpper(strings.TrimSpace(r.Method))
+	u, err := url.Parse(r.URL)
+	if err != nil {
+		return policy.EffectForMethod(m), ""
+	}
+	var api store.APIOptions
+	if en.API != nil {
+		api = *en.API
+	}
+	if (m == "GET" || m == "POST") && policy.IsGraphQLPath(u, api.GraphQLPaths) {
+		switch policy.ClassifyGraphQL(m, r.URL, r.Body) {
+		case policy.GQLRead:
+			return policy.Read, ""
+		case policy.GQLWrite:
+			return policy.Write, ""
+		case policy.GQLSubscription:
+			return policy.Write, subscriptionMsg
+		}
+	}
+	if m == "POST" && policy.PathListed(u, api.ReadPaths) {
+		return policy.Read, ""
+	}
+	return policy.EffectForMethod(m), ""
 }
