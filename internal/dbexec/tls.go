@@ -54,6 +54,9 @@ func (s *tlsState) get() error {
 	return s.changed
 }
 
+// CheckTLS validates TLS settings the way a connection would build them.
+func CheckTLS(t TLS, host string) (*tls.Config, error) { return tlsConfig(t, host) }
+
 // tlsConfig builds the client TLS config for host (nil = no TLS).
 func tlsConfig(t TLS, host string) (*tls.Config, error) {
 	c, _, err := tlsConfigState(t, host)

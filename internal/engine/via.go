@@ -72,7 +72,7 @@ func (e *Engine) viaUsers(service, env string) []string {
 	var out []string
 	for _, s := range e.store.ListServices() {
 		for name, en := range s.Envs {
-			if en.SSH != nil && en.SSH.Via != nil && *en.SSH.Via == want {
+			if (en.SSH != nil && en.SSH.Via != nil && *en.SSH.Via == want) || (en.DB != nil && en.DB.Via != nil && *en.DB.Via == want) {
 				out = append(out, s.Name+"/"+name)
 			}
 		}

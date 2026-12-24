@@ -56,6 +56,10 @@ type engineNeed struct {
 	Host    string   `json:"host,omitempty"`
 	Code    string   `json:"code,omitempty"`
 	Secrets []string `json:"secrets,omitempty"`
+	// Prefill for the SQL setup form (AC-58).
+	Engine   string `json:"engine,omitempty"`
+	Database string `json:"database,omitempty"`
+	User     string `json:"user,omitempty"`
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
