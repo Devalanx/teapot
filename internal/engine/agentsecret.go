@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+
+	"github.com/elitesoft/teapot/internal/audit"
 )
 
 var secretNameRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
@@ -37,7 +39,11 @@ func (e *Engine) AgentSetSecret(service, env, name, value string, generate int) 
 	if generate > 0 {
 		value = randomSecret(generate)
 	}
-	return e.SetSecret(service, env, name, value)
+	err := e.setSecret(service, env, name, value)
+	if err == nil {
+		e.auditRec("secret_set", service, env, audit.Agent, "ok", name)
+	}
+	return err
 }
 
 // randomSecret returns n chars from a shell- and URL-safe alphabet.

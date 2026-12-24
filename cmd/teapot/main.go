@@ -20,6 +20,7 @@ import (
 
 	msdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/elitesoft/teapot/internal/audit"
 	"github.com/elitesoft/teapot/internal/engine"
 	"github.com/elitesoft/teapot/internal/export"
 	"github.com/elitesoft/teapot/internal/httpexec"
@@ -57,6 +58,8 @@ func main() {
 		err = cmdExport(args)
 	case "ssh":
 		err = cmdSSH(args)
+	case "audit":
+		err = cmdAudit(args)
 	case "mcp":
 		err = cmdMCP(args)
 	case "ui":
@@ -91,6 +94,8 @@ func usage() {
   teapot ssh key <service> <env> <keyfile>      store a private key for the SSH target
   teapot ssh password <service> <env>           store a password for the SSH target (prompts, hidden)
   teapot ssh run <service> <env> <command...>   run a command through the gate (stdin is passed through)
+  teapot audit verify                           check the audit log (edits, forged, missing or cut-off records)
+  teapot audit export [--out file]              write the audit log (JSONL)
   teapot ui                                     open the console (manage secrets, hosts, access, activity)
   teapot mcp                                    serve the agent (MCP) on stdio; opens the console when a secret is needed
 
@@ -138,7 +143,12 @@ func openEngineWith(onNeed func(engine.Need), wait time.Duration, unattended boo
 	if err != nil {
 		return nil, err
 	}
-	return engine.New(engine.Config{Store: st, Vault: v, Redactor: red, Executor: httpexec.New(), OnNeed: onNeed, Wait: wait}), nil
+	key, err := v.DeriveKey("teapot-audit") // only the passphrase holder can sign or check the audit log
+	if err != nil {
+		return nil, err
+	}
+	return engine.New(engine.Config{Store: st, Vault: v, Redactor: red, Executor: httpexec.New(), OnNeed: onNeed, Wait: wait,
+		Audit: audit.Open(filepath.Join(dir, "audit.log"), key, v)}), nil
 }
 
 // passphrase comes from TEAPOT_PASSPHRASE, else <dir>/daemon.env (a 0600

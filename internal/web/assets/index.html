@@ -117,6 +117,7 @@
   <img class="logo" src="/icon.png" alt=""><b>Teapot</b>
   <span class="chip">vault unlocked</span>
   <span class="mut" id="status" style="margin-left:4px"></span>
+  <span id="stops" style="display:inline-flex;gap:6px;margin-left:10px;flex-wrap:wrap"></span>
   <button class="hdrbtn" onclick="openEnvs()" title="Environments shared by all services" aria-label="Environments"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 2 7l10 5 10-5-10-5z"/><path d="m2 17 10 5 10-5M2 12l10 5 10-5"/></svg>Environments</button>
   <button class="iconbtn" id="theme" title="Toggle light / dark" aria-label="Toggle theme"></button>
 </header>
@@ -208,8 +209,18 @@ async function load(){
   document.getElementById('status').textContent = STATE.services.length+' services';
   if(!CUR && STATE.services.length) CUR = (FOCUS && svc(FOCUS.service)) ? FOCUS.service : STATE.services[0].name;
   const ap = STATE.pendings.length; document.getElementById('apcount').innerHTML = ap?`<span class="pill pa">${ap}</span>`:'';
-  setEnvs(); renderRail(); renderBanner(); renderHead(); renderTab(); tickTTL();
+  setEnvs(); renderRail(); renderBanner(); renderHead(); renderTab(); tickTTL(); renderStops();
 }
+// Stop switch per environment: while stopped, every agent call into it is refused.
+function renderStops(){
+  document.getElementById('stops').innerHTML=(STATE.environments||[]).map(g=>g.stopped
+    ? `<button class="lt" style="padding:4px 9px;border-color:var(--danger);color:var(--danger)" title="Agents are stopped in ${esc(g.name)} — click to resume" onclick="envStop('${js(g.name)}',false)">${esc(g.name)} stopped · Resume</button>`
+    : `<button class="lt" style="padding:4px 9px" title="Refuse every agent call into ${esc(g.name)}, on all services" onclick="envStop('${js(g.name)}',true)">Stop ${esc(g.name)}</button>`).join('');
+}
+async function envStop(env, stopped){
+  if(!confirm(stopped?`Stop agents in ${env}? Every agent call into ${env}, on every service, is refused until you resume.`:`Resume agents in ${env}?`)) return;
+  try{ await api('POST','/api/env-stop',{env, stopped}); }catch(e){ toast(e.message); return; }
+  toast(stopped?'agents stopped in '+env:'agents resumed in '+env); load(); }
 // Services grouped by their automatic type, like 1Password categories / Teleport
 // resource kinds: collapsible sections with an icon and a count.
 const KINDS=[
@@ -678,7 +689,7 @@ let ENVDRAFT=[];
 const KIND_LABEL={ssh:'SSH servers', winrm:'Windows servers', sql:'Databases', api:'APIs'};
 const LEVELS=ACCESS.map(a=>a.v);
 function openEnvs(){
-  ENVDRAFT=STATE.environments.map(g=>({name:g.name, from:g.name, access:g.access||'', by_kind:Object.assign({},g.by_kind||{})}));
+  ENVDRAFT=STATE.environments.map(g=>({name:g.name, from:g.name, access:g.access||'', by_kind:Object.assign({},g.by_kind||{}), rate_limit:g.rate_limit||0}));
   openModal(`<div id="envmgr" style="display:block"></div>`); renderEnvMgr(); }
 function lvlPicker(val, fallbackLabel, fallbackLevel, onPick){ return accPicker(val, onPick, {label:fallbackLabel, level:fallbackLevel}); }
 function renderEnvMgr(){
@@ -691,11 +702,12 @@ function renderEnvMgr(){
     return `<tr><td><input value="${esc(e.name)}" style="width:110px;font-family:var(--mono,monospace);font-size:12.5px;padding:4px 7px" oninput="envRename(${i},this.value)" title="rename"> <span id="envhint-${i}">${envHint(e)}</span></td>
       <td>${lvlPicker(e.access, 'default', builtinAccess(e.name), v=>{ ENVDRAFT[i].access=v; renderEnvMgr(); })}</td>
       ${Object.keys(KIND_LABEL).map(k=>`<td>${lvlPicker(e.by_kind[k]||'', 'inherits', base, v=>{ ENVDRAFT[i].by_kind[k]=v; })}</td>`).join('')}
+      <td><input type="number" min="0" value="${e.rate_limit||''}" placeholder="120" title="agent calls per minute per service (empty = 120)" style="width:64px;padding:4px 6px" oninput="ENVDRAFT[${i}].rate_limit=Math.max(0,parseInt(this.value)||0)"></td>
       <td>${parts.join(' ')||'<span class="mut">not used</span>'}</td>
       <td style="white-space:nowrap;text-align:right"><button class="eye" title="move up" ${i?'':'disabled'} onclick="envMove(${i},-1)">↑</button><button class="eye" title="move down" ${i<ENVDRAFT.length-1?'':'disabled'} onclick="envMove(${i},1)">↓</button> <button class="eye" title="remove" onclick="envDrop(${i})">${XMARK}</button></td></tr>`; }).join('');
   document.getElementById('envmgr').innerHTML=`<div style="margin-bottom:4px"><b>Environments</b></div>
     <div class="mut" style="font-size:12.5px;margin-bottom:12px">One list for everything. <b>Agent access</b> is the default for anything new set up in that environment; the per-type columns override it (e.g. stricter for SSH than for APIs). Existing servers and APIs keep their own setting. Rename in place — everything using the old name follows.</div>
-    <div class="tscroll"><table style="min-width:640px"><thead><tr><th>environment</th><th>agent access</th>${Object.values(KIND_LABEL).map(l=>`<th>${l}</th>`).join('')}<th>used by</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="tscroll"><table style="min-width:640px"><thead><tr><th>environment</th><th>agent access</th>${Object.values(KIND_LABEL).map(l=>`<th>${l}</th>`).join('')}<th title="agent calls per minute per service">calls/min</th><th>used by</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     <div style="display:flex;gap:6px;margin-top:10px"><input id="envnew" placeholder="add an environment, e.g. qa" style="flex:1" onkeydown="if(event.key==='Enter')envAdd()"><button class="lt" onclick="envAdd()">Add</button></div>
     <div id="envmsg" class="mut" style="font-size:12.5px;margin-top:8px"></div>
     <div style="margin-top:12px;display:flex;gap:10px"><button class="go" onclick="saveEnvs()">Save</button><button class="lt" onclick="closeModal()">Cancel</button></div>`;
@@ -705,7 +717,7 @@ function envRename(i,v){ ENVDRAFT[i].name=v.trim(); document.getElementById('env
 function envMsg(t){ document.getElementById('envmsg').textContent=t; document.getElementById('envmsg').style.color=t?'var(--warn)':''; }
 function envAdd(){ const i=document.getElementById('envnew'), v=i.value.trim(); if(!v) return;
   if(!/^[A-Za-z0-9_.-]{1,64}$/.test(v)){ envMsg('Use letters, digits, _ . - only.'); return; }
-  if(!ENVDRAFT.some(e=>e.name===v)) ENVDRAFT.push({name:v, from:'', access:'', by_kind:{}}); renderEnvMgr(); document.getElementById('envnew').focus(); }
+  if(!ENVDRAFT.some(e=>e.name===v)) ENVDRAFT.push({name:v, from:'', access:'', by_kind:{}, rate_limit:0}); renderEnvMgr(); document.getElementById('envnew').focus(); }
 function envMove(i,d){ const j=i+d; [ENVDRAFT[i],ENVDRAFT[j]]=[ENVDRAFT[j],ENVDRAFT[i]]; renderEnvMgr(); }
 function envDrop(i){ const e=ENVDRAFT[i], u=e.from?envUsage(e.from):{ssh:[],win:[],sql:[],apis:[]};
   if(ENVDRAFT.length===1){ envMsg('Keep at least one environment.'); return; }
@@ -945,7 +957,7 @@ async function renderActivity(){
     return; }
   const rows=ACTS.map(a=>`<tr><td class="mut">${a.id}</td><td>${a.success?'<span style="color:var(--ok)">✓</span>':'<span class="mut">·</span>'}</td><td>${esc(a.decision)}</td><td>${esc(a.env)}</td><td class="mono">${esc(a.method)}</td><td>${a.status||''}</td><td class="mono">${esc(a.code)}</td>
     <td style="white-space:nowrap"><button class="lt" onclick="runAct(${num(a.id)})">run</button> <button class="lt" onclick="viewAct(${num(a.id)})">view</button> <button class="lt" onclick="copyCurl(${num(a.id)})">curl</button> <button class="eye" title="delete from history" onclick="delAct(${num(a.id)})">${XMARK}</button></td></tr>`+det(a)).join('');
-  el.innerHTML=`<div class="card"><div class="row" style="margin:0 0 10px"><span class="mut">What the agent called — secrets masked. <b>run</b> re-fires it through the gate.</span><span style="flex:1"></span><button class="lt" ${ACTS.length?'':'disabled'} onclick="exportPostman()">Export Postman</button></div>
+  el.innerHTML=`<div class="card"><div class="row" style="margin:0 0 10px"><span class="mut">What the agent called — secrets masked. <b>run</b> re-fires it through the gate.</span><span style="flex:1"></span><button class="lt" ${ACTS.length?'':'disabled'} onclick="exportPostman()">Export Postman</button><button class="lt" title="Download the tamper-evident audit log (JSONL). It can't be deleted here; verify it with: teapot audit verify" onclick="exportAudit()">Export audit log</button></div>
     <div class="tscroll tall"><table style="min-width:640px"><thead><tr><th>#</th><th></th><th>decision</th><th>env</th><th>method</th><th>status</th><th>code</th><th></th></tr></thead><tbody>${rows||`<tr><td colspan="8" class="mut">no activity yet</td></tr>`}</tbody></table></div></div>`;
 }
 function viewAct(id){ const tr=document.getElementById('det-'+id); if(!tr)return; if(tr.style.display!=='none'){ tr.style.display='none'; return; }
@@ -961,6 +973,7 @@ function viewAct(id){ const tr=document.getElementById('det-'+id); if(!tr)return
 async function runAct(id){ try{ const r=await api('POST','/api/activity-run',{id}); toast('ran: '+r.decision+(r.status?' ('+r.status+')':'')); }catch(e){ toast(e.message); } load(); }
 async function delAct(id){ try{ await api('POST','/api/activity-delete',{id}); }catch(e){ toast(e.message); return; } toast('deleted #'+id); renderActivity(); }
 async function copyCurl(id){ const t=await api('GET','/api/export/curl?id='+id); try{ await navigator.clipboard.writeText(t); }catch(e){} toast('curl copied — secret shown as {{NAME}}'); }
+function exportAudit(){ fetch('/api/audit/export',{headers:H}).then(r=>{ if(!r.ok) throw new Error('export failed'); return r.blob(); }).then(b=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download='teapot-audit.jsonl'; a.click(); toast('audit log exported'); }).catch(e=>toast(e.message)); }
 function exportPostman(){ fetch('/api/export/postman',{headers:H}).then(r=>r.blob()).then(b=>{ const a=document.createElement('a'); a.href=URL.createObjectURL(b); a.download='teapot.postman_collection.json'; a.click(); toast('exported — secrets as {{variables}}'); }); }
 
 // Approvals tab: calls waiting now, then the history of every decision. The history

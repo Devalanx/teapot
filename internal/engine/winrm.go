@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/elitesoft/teapot/internal/audit"
 	"github.com/elitesoft/teapot/internal/dbexec"
 	"github.com/elitesoft/teapot/internal/policy"
 	"github.com/elitesoft/teapot/internal/store"
@@ -239,6 +240,7 @@ func (e *Engine) winrmLog(r WinRMRequest, target string, res *WinRMResult) *WinR
 		Success:  res.Decision == "allow" && res.ExitCode != nil && *res.ExitCode == 0, // a failed connection has no exit code
 		RespBody: resp, At: e.now()})
 	res.ActivityID = id
+	e.auditRec("winrm_exec", r.Service, r.Env, audit.Agent, res.Decision, e.winrmCode(r)+" @ "+target)
 	return res
 }
 

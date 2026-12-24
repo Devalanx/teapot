@@ -104,7 +104,8 @@ func (e *Engine) winrmEndpoint(s *WinRMSetup) (*store.WinRMEndpoint, error) {
 }
 
 // SetupWinRM saves a Windows login in one step (human-only, console).
-func (e *Engine) SetupWinRM(s WinRMSetup) error {
+func (e *Engine) SetupWinRM(s WinRMSetup) (err error) {
+	defer func() { e.auditOK(err, "setup_winrm", s.Service, s.Env, s.User+"@"+s.Host) }()
 	if s.Service == "" {
 		return errors.New("service is required")
 	}

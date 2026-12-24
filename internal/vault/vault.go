@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
 	"crypto/pbkdf2"
 	"crypto/rand"
 	"crypto/sha256"
@@ -58,6 +59,7 @@ type Vault struct {
 	persist Persister
 	red     Registrar
 	secrets map[string]record // keyed by vkey(service,env,name)
+	meta    map[string]string // Teapot's own small values (the audit head): not secrets, never masked
 	pass    string            // to re-derive the key if the vault file is replaced
 	last    []byte            // blob last loaded or saved — reload when the file differs
 }
@@ -76,7 +78,7 @@ func Open(persist Persister, passphrase string, red Registrar) (*Vault, error) {
 	if err != nil {
 		return nil, fmt.Errorf("vault: load: %w", err)
 	}
-	v := &Vault{persist: persist, red: red, secrets: map[string]record{}, pass: passphrase}
+	v := &Vault{persist: persist, red: red, secrets: map[string]record{}, meta: map[string]string{}, pass: passphrase}
 
 	if len(blob) == 0 {
 		v.salt = make([]byte, saltLen)
@@ -125,13 +127,18 @@ func (v *Vault) load(blob []byte) error {
 		return ErrLocked
 	}
 	secrets := make(map[string]record, len(recs))
+	meta := map[string]string{}
 	for _, r := range recs {
+		if r.Service == "" { // a meta value (Set refuses an empty service)
+			meta[r.Name] = r.Value
+			continue
+		}
 		secrets[vkey(r.Service, r.Env, r.Name)] = r
 		if v.red != nil {
 			v.red.Add(r.Value)
 		}
 	}
-	v.secrets, v.last = secrets, append([]byte(nil), blob...)
+	v.secrets, v.meta, v.last = secrets, meta, append([]byte(nil), blob...)
 	return nil
 }
 
@@ -221,11 +228,39 @@ func (v *Vault) Names(service, env string) []string {
 	return out
 }
 
+// SetMeta stores one of Teapot's own values (not a secret: never registered with
+// the redactor) and persists. Only the passphrase holder can change it.
+func (v *Vault) SetMeta(name, value string) error {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.write(func() { v.meta[name] = value })
+}
+
+// Meta returns a value stored with SetMeta.
+func (v *Vault) Meta(name string) (string, bool) {
+	v.mu.Lock() // refresh may replace the set
+	defer v.mu.Unlock()
+	v.refresh()
+	val, ok := v.meta[name]
+	return val, ok
+}
+
+// DeriveKey derives a 32-byte key for label from the vault key (HKDF-SHA256): only
+// the passphrase holder can compute it (e.g. the audit log's MAC key).
+func (v *Vault) DeriveKey(label string) ([]byte, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return hkdf.Key(sha256.New, v.key, nil, label, keyLen)
+}
+
 // flush encrypts the whole secret set and persists it. Caller holds the lock.
 func (v *Vault) flush() error {
-	recs := make([]record, 0, len(v.secrets))
+	recs := make([]record, 0, len(v.secrets)+len(v.meta))
 	for _, r := range v.secrets {
 		recs = append(recs, r)
+	}
+	for k, val := range v.meta {
+		recs = append(recs, record{Name: k, Value: val})
 	}
 	sort.Slice(recs, func(i, j int) bool { return vless(recs[i], recs[j]) })
 	plain, err := json.Marshal(recs)

@@ -223,7 +223,8 @@ func (e *Engine) apiMissing(s APISetup, in *store.Injection, vals map[string]str
 // SetupAPIWith saves an API env in one step (human-only, console): the allowlist,
 // the service's auth, its secrets, the env's HTTP settings and access. The
 // agent's waiting call then goes on.
-func (e *Engine) SetupAPIWith(s APISetup) error {
+func (e *Engine) SetupAPIWith(s APISetup) (err error) {
+	defer func() { e.auditOK(err, "setup_api", s.Service, s.Env, s.Host) }()
 	s.Service, s.Env, s.Host = strings.TrimSpace(s.Service), strings.TrimSpace(s.Env), strings.TrimSpace(s.Host)
 	if s.Service == "" {
 		s.Service = s.ForService

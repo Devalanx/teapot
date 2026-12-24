@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/elitesoft/teapot/internal/audit"
 	"github.com/elitesoft/teapot/internal/dbexec"
 	"github.com/elitesoft/teapot/internal/guard"
 	"github.com/elitesoft/teapot/internal/httpexec"
@@ -46,6 +47,8 @@ type Config struct {
 	SQL SQLRunner
 	// WinRM runs PowerShell on Windows servers; nil = the real client (winrmexec.Client).
 	WinRM WinRMRunner
+	// Audit is the tamper-evident audit log; nil = none (tests).
+	Audit *audit.Log
 }
 
 // Need is a human setup action a blocked call is waiting on. Kind is "secret" (the
@@ -81,6 +84,10 @@ type Engine struct {
 	keyDir     string // where LocalKeys looks; "" = ~/.ssh
 	sql        SQLRunner
 	winrm      WinRMRunner
+	audit      *audit.Log
+
+	rateMu  sync.Mutex
+	buckets map[string]*bucket // agent rate limit per service\x00env (audit.go)
 
 	resMu   sync.Mutex
 	results map[string]result // paged outputs, see results.go
@@ -135,6 +142,7 @@ func New(cfg Config) *Engine {
 	return &Engine{
 		sql:   cfg.SQL,
 		winrm: cfg.WinRM,
+		audit: cfg.Audit, buckets: map[string]*bucket{},
 		store: cfg.Store, vault: cfg.Vault, red: cfg.Redactor,
 		exec: cfg.Executor, now: cfg.Now, maxPreview: cfg.MaxPreview,
 		onNeed: cfg.OnNeed, wait: cfg.Wait, approved: map[string]grant{},
@@ -261,7 +269,7 @@ func (e *Engine) SetEnv(service, env string, hosts []string, access policy.Acces
 	}
 	cur, _ := e.store.GetEnv(service, env) // keep SSH endpoint / disabled flag
 	cur.Name, cur.Hosts, cur.Access = env, hosts, access
-	return e.store.UpsertEnv(service, cur)
+	return e.auditOK(e.store.UpsertEnv(service, cur), "access", service, env, fmt.Sprintf("access %s, hosts %v", access, hosts))
 }
 
 // AllowHost appends a host to an env's allowlist (idempotent), keeping existing
@@ -278,7 +286,7 @@ func (e *Engine) AllowHost(service, env, host string) error {
 		}
 	}
 	cur.Hosts = append(cur.Hosts, host)
-	return e.store.UpsertEnv(service, cur)
+	return e.auditOK(e.store.UpsertEnv(service, cur), "host_allow", service, env, host)
 }
 
 // RemoveHost drops a host from an env's allowlist (no error if absent).
@@ -294,7 +302,7 @@ func (e *Engine) RemoveHost(service, env, host string) error {
 		}
 	}
 	cur.Name, cur.Hosts = env, out
-	return e.store.UpsertEnv(service, cur)
+	return e.auditOK(e.store.UpsertEnv(service, cur), "host_remove", service, env, host)
 }
 
 // DeleteSecret removes a secret entirely — its value in every environment and its
@@ -310,7 +318,7 @@ func (e *Engine) DeleteSecret(service, name string) error {
 		_ = e.store.SetSecretHosts(service, env, name, nil)
 		_ = e.vault.Delete(service, env, name)
 	}
-	return nil
+	return e.auditOK(nil, "secret_delete", service, "", name)
 }
 
 // DeleteService removes a service entirely: its config, default auth, and every
@@ -343,7 +351,7 @@ func (e *Engine) DeleteService(name string) error {
 		}
 	}
 	e.authMu.Unlock()
-	return e.store.DeleteService(name)
+	return e.auditOK(e.store.DeleteService(name), "service_delete", name, "", name)
 }
 
 // DeleteActivity removes one logged call from history.
@@ -381,7 +389,7 @@ func (e *Engine) SetAccess(service, env string, access policy.Access) error {
 	}
 	cur, _ := e.store.GetEnv(service, env)
 	cur.Name, cur.Access = env, access
-	return e.store.UpsertEnv(service, cur)
+	return e.auditOK(e.store.UpsertEnv(service, cur), "access", service, env, "access "+access.String())
 }
 
 // SetEnvEnabled enables/disables an environment, keeping its allowlist and access.
@@ -392,7 +400,11 @@ func (e *Engine) SetEnvEnabled(service, env string, enabled bool) error {
 	}
 	cur, _ := e.store.GetEnv(service, env)
 	cur.Name, cur.Disabled = env, !enabled
-	return e.store.UpsertEnv(service, cur)
+	what := "env_enable"
+	if !enabled {
+		what = "env_disable"
+	}
+	return e.auditOK(e.store.UpsertEnv(service, cur), what, service, env, what)
 }
 
 // SetSecretEnabled enables/disables a secret. A disabled secret is treated as unset
@@ -452,7 +464,7 @@ func (e *Engine) RevealSecret(service, env, name string) (string, bool) {
 func (e *Engine) UnsetSecret(service, env, name string) error {
 	_ = e.store.SetSecretDisabled(service, env, name, false)
 	_ = e.store.SetSecretHosts(service, env, name, nil)
-	return e.vault.Delete(service, env, name)
+	return e.auditOK(e.vault.Delete(service, env, name), "secret_delete", service, env, name)
 }
 
 // RenameSecret renames a secret across all of a service's environments, carrying
@@ -498,7 +510,7 @@ func (e *Engine) RenameSecret(service, oldName, newName string) error {
 		a.Secret = newName
 		_ = e.store.SetServiceAuth(service, &a)
 	}
-	return nil
+	return e.auditOK(nil, "secret_rename", service, "", oldName+" → "+newName)
 }
 
 // SetAuth configures a service's default credential shape (applied to every call
@@ -526,6 +538,10 @@ func (e *Engine) ClearAuth(service string) error { return e.store.SetServiceAuth
 
 // SetSecret stores a secret value for a service+env (write-only).
 func (e *Engine) SetSecret(service, env, name, value string) error {
+	return e.auditOK(e.setSecret(service, env, name, value), "secret_set", service, env, name)
+}
+
+func (e *Engine) setSecret(service, env, name, value string) error {
 	if _, err := e.EnsureService(service); err != nil {
 		return err
 	}
@@ -720,6 +736,9 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	}
 	if env.Disabled {
 		return e.deny(r, fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)), nil, nil
+	}
+	if msg := e.agentGuard(r.Service, r.Env); msg != "" {
+		return e.deny(r, msg), nil, nil
 	}
 
 	// oauth2_cc and sigv4 are the human's to set up (AC-27a): an agent passing one
@@ -1248,5 +1267,6 @@ func (e *Engine) logged(r CallRequest, host string, res *CallResult, success boo
 		RespBody: res.Body, At: e.now(),
 	})
 	res.ActivityID = id
+	e.auditRec("call", r.Service, r.Env, audit.Agent, res.Decision, r.Method+" "+r.URL)
 	return res
 }

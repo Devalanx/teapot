@@ -119,6 +119,9 @@ func (e *Engine) runConnector(ctx context.Context, c Connector, call connCall) c
 	if call.Env.Disabled {
 		return deny("environment " + svc + "/" + env + " is disabled — enable it in Teapot to use it")
 	}
+	if msg := e.agentGuard(svc, env); msg != "" {
+		return deny(msg)
+	}
 	chainFor := func() ([]viaHop, string) {
 		chain, err := e.walkVia(store.ViaRef{Service: svc, Env: env}, call.Via)
 		if err != nil {

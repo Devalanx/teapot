@@ -206,6 +206,12 @@ type GlobalEnv struct {
 	Name   string            `json:"name"`
 	Access string            `json:"access,omitempty"`  // "" = built-in default for the name
 	ByKind map[string]string `json:"by_kind,omitempty"` // kind → access; missing = Access
+	// Stopped refuses every agent call into this environment, on every service
+	// and kind, until the user resumes it.
+	Stopped bool `json:"stopped,omitempty"`
+	// RateLimit is agent calls per minute per service in this environment
+	// (0 = the default).
+	RateLimit int `json:"rate_limit,omitempty"`
 }
 
 // UnmarshalJSON also accepts the older plain-name form ("prod").

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/elitesoft/teapot/internal/audit"
 	"github.com/elitesoft/teapot/internal/dbexec"
 	"github.com/elitesoft/teapot/internal/policy"
 	"github.com/elitesoft/teapot/internal/store"
@@ -278,6 +279,7 @@ func (e *Engine) sqlLog(r SQLRequest, target string, res *SQLResult) *SQLResult 
 		URL: "sql://" + target, ReqBody: e.sqlCode(r), Decision: res.Decision,
 		Success: res.Decision == "allow" && !failed, RespBody: resp, At: e.now()})
 	res.ActivityID = id
+	e.auditRec("sql_query", r.Service, r.Env, audit.Agent, res.Decision, e.sqlCode(r)+" @ "+target)
 	return res
 }
 

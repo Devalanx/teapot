@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/elitesoft/teapot/internal/audit"
 	"github.com/elitesoft/teapot/internal/store"
 )
 
@@ -123,6 +124,7 @@ func (e *Engine) expirePending(id int64) {
 	for i, p := range e.pendings {
 		if p.ID == id {
 			e.pendings = append(e.pendings[:i], e.pendings[i+1:]...)
+			e.auditRec("approval", p.Service, p.Env, audit.Agent, "expired", p.Method+" "+p.Code)
 			return
 		}
 	}
@@ -203,6 +205,11 @@ func (e *Engine) recordDecision(p Pending, decision string, minutes int) {
 		Key: approvalKey(p.Service, p.Env, p.key), Service: p.Service, Env: p.Env, Kind: kind,
 		Action: action, Host: p.Host, Decision: decision, Minutes: minutes, At: e.now(),
 	})
+	verdict := "approved"
+	if decision == "denied" {
+		verdict = "denied"
+	}
+	e.auditRec("approval", p.Service, p.Env, audit.Human, verdict, decision+": "+action)
 }
 
 // ApprovalEntry is a history record plus whether its "always" grant is still on.
@@ -255,6 +262,10 @@ func (e *Engine) DisableAlways(key string) error {
 	e.pendMu.Unlock()
 	if err := e.store.SetAlwaysApproved(key, false); err != nil {
 		return err
+	}
+	parts := strings.SplitN(key, "\x00", 3)
+	if len(parts) == 3 {
+		e.auditRec("approval", parts[0], parts[1], audit.Human, "disabled", "always: "+strings.SplitN(parts[2], "\x00", 2)[0])
 	}
 	for _, r := range e.store.ListApprovalRecords("") {
 		if r.Key == key {

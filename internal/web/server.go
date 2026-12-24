@@ -181,6 +181,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/winrm/setup", s.guard(s.handleWinRMSetup))
 	s.mux.HandleFunc("POST /api/winrm/user-delete", s.guard(s.handleWinRMUserDelete))
 	s.mux.HandleFunc("POST /api/envs", s.guard(s.handleEnvs))
+	s.mux.HandleFunc("POST /api/env-stop", s.guard(s.handleEnvStop))
+	s.mux.HandleFunc("GET /api/audit/export", s.guard(s.handleAuditExport)) // read-only: the audit log is never deletable here
 }
 
 // guard enforces loopback origin + the session token on API routes.

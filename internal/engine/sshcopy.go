@@ -50,7 +50,7 @@ func (e *Engine) SSHCopy(ctx context.Context, c SSHCopy) (*SSHResult, error) {
 		c.Timeout = defaultCopyTimeout
 	}
 	r := SSHRequest{Service: c.Service, Env: c.Env, Host: c.Host, User: c.User, Sudo: c.Sudo, Cwd: c.Cwd,
-		Timeout: c.Timeout, maxTimeout: maxCopyTimeout, rawStdin: true}
+		Timeout: c.Timeout, maxTimeout: maxCopyTimeout, rawStdin: true, tool: "ssh_copy"}
 	p := shQuote(c.Remote)
 
 	switch c.Direction {

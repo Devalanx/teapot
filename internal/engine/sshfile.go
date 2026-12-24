@@ -64,7 +64,7 @@ func (e *Engine) SSHUpload(ctx context.Context, f SSHFile) (*SSHResult, error) {
 	w := policy.Write
 	res, err := e.SSHExec(ctx, SSHRequest{
 		Service: f.Service, Env: f.Env, Host: f.Host, User: f.User, Command: cmd, Stdin: stdin, Sudo: f.Sudo, Cwd: f.Cwd, Timeout: f.Timeout,
-		effect: &w, rawStdin: f.Base64, stdinLabel: label,
+		effect: &w, rawStdin: f.Base64, stdinLabel: label, tool: "ssh_upload",
 	})
 	if err == nil && res.ExitCode != nil && *res.ExitCode == 0 {
 		res.Message = joinMsg(res.Message, fmt.Sprintf("wrote %s (%d bytes)", f.Path, len(stdin)))
@@ -82,7 +82,7 @@ func (e *Engine) SSHDownload(ctx context.Context, f SSHFile) (*SSHResult, error)
 	r := policy.Read
 	res, err := e.SSHExec(ctx, SSHRequest{
 		Service: f.Service, Env: f.Env, Host: f.Host, User: f.User, Command: "cat -- " + shQuote(f.Path), Sudo: f.Sudo, Cwd: f.Cwd, Timeout: f.Timeout,
-		effect: &r, binaryOut: true,
+		effect: &r, binaryOut: true, tool: "ssh_download",
 	})
 	if err == nil && res.Truncated {
 		res.Message = joinMsg(res.Message, "file is larger than 1 MiB; only the first 1 MiB was read")

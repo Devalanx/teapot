@@ -137,7 +137,8 @@ func (e *Engine) sqlEndpoint(s *SQLSetup) (*store.DBEndpoint, error) {
 }
 
 // SetupSQL saves a database login in one step (human-only, console).
-func (e *Engine) SetupSQL(s SQLSetup) error {
+func (e *Engine) SetupSQL(s SQLSetup) (err error) {
+	defer func() { e.auditOK(err, "setup_sql", s.Service, s.Env, s.Engine+"://"+s.User+"@"+s.Host) }()
 	if s.Service == "" {
 		return errors.New("service is required")
 	}

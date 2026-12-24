@@ -16,6 +16,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/elitesoft/teapot/internal/audit"
 	"github.com/elitesoft/teapot/internal/policy"
 	"github.com/elitesoft/teapot/internal/sshexec"
 	"github.com/elitesoft/teapot/internal/store"
@@ -75,6 +76,7 @@ type SSHRequest struct {
 	rawStdin   bool           // stdin is opaque bytes: no {{secret}} resolution
 	binaryOut  bool           // stdout may be binary: base64 it when not UTF-8
 	stdinLabel string         // shown instead of stdin in approvals/log
+	tool       string         // audit kind: ssh_upload, ssh_download, ssh_copy ("" = ssh_exec)
 	stdinFrom  io.Reader      // streamed after stdin (file copy upload)
 	stdoutTo   io.Writer      // stdout streamed here, not returned (file copy download)
 	alwaysAsk  bool           // never auto-run, even when policy allows (except Full)
@@ -115,7 +117,8 @@ type SSHResult struct {
 
 // SetSSH makes service/env an SSH target with a human-confirmed pinned host key,
 // keeping the env's other settings (including its jump host).
-func (e *Engine) SetSSH(service, env, addr, user, hostKey string) error {
+func (e *Engine) SetSSH(service, env, addr, user, hostKey string) (err error) {
+	defer func() { e.auditOK(err, "setup_ssh", service, env, user+"@"+addr) }()
 	var via *store.ViaRef
 	if cur, ok := e.store.GetEnv(service, env); ok && cur.SSH != nil {
 		via = cur.SSH.Via
@@ -213,6 +216,9 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 	if env.Disabled {
 		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
 			Message: fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)}), nil
+	}
+	if msg := e.agentGuard(r.Service, r.Env); msg != "" {
+		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: msg}), nil
 	}
 
 	// Jump hosts (spec §2): the chain is checked before the waits below and again
@@ -479,6 +485,11 @@ func (e *Engine) sshLog(r SSHRequest, target string, res *SSHResult) *SSHResult 
 		RespBody: res.Stdout, At: e.now(),
 	})
 	res.ActivityID = id
+	kind := r.tool
+	if kind == "" {
+		kind = "ssh_exec"
+	}
+	e.auditRec(kind, r.Service, r.Env, audit.Agent, res.Decision, body+" @ "+target)
 	return res
 }
 
@@ -691,7 +702,8 @@ type SSHSetup struct {
 
 // SetupSSH saves a whole SSH target in one step: pinned host key, user, access
 // level and credentials. Human-only (console); the waiting agent call resumes.
-func (e *Engine) SetupSSH(s SSHSetup) error {
+func (e *Engine) SetupSSH(s SSHSetup) (err error) {
+	defer func() { e.auditOK(err, "setup_ssh", s.Service, s.Env, s.User+"@"+s.Addr) }()
 	if s.Env == "" { // a role is named after its login user unless named otherwise
 		s.Env = s.User
 	}
@@ -851,6 +863,9 @@ type EnvEdit struct { // flat on purpose: embedding GlobalEnv would inherit its 
 	Access string            `json:"access,omitempty"`
 	ByKind map[string]string `json:"by_kind,omitempty"`
 	From   string            `json:"from,omitempty"`
+	// RateLimit: agent calls per minute per service (0 = default). The stop
+	// switch is not edited here (StopEnv): a saved row keeps it.
+	RateLimit int `json:"rate_limit,omitempty"`
 }
 
 // SaveGlobalEnvs replaces the environment list: renames are applied everywhere
@@ -881,7 +896,15 @@ func (e *Engine) SaveGlobalEnvs(rows []EnvEdit) error {
 				delete(r.ByKind, k)
 			}
 		}
-		out = append(out, store.GlobalEnv{Name: r.Name, Access: r.Access, ByKind: r.ByKind})
+		if r.RateLimit < 0 {
+			return fmt.Errorf("rate limit for %s must be 0 (default) or more", r.Name)
+		}
+		was := r.From
+		if was == "" {
+			was = r.Name
+		}
+		cur, _ := e.globalEnv("", was)
+		out = append(out, store.GlobalEnv{Name: r.Name, Access: r.Access, ByKind: r.ByKind, RateLimit: r.RateLimit, Stopped: cur.Stopped})
 	}
 	if len(out) == 0 {
 		return errors.New("keep at least one environment")
@@ -897,7 +920,7 @@ func (e *Engine) SaveGlobalEnvs(rows []EnvEdit) error {
 			}
 		}
 	}
-	return e.store.SetGlobalEnvs(out)
+	return e.auditOK(e.store.SetGlobalEnvs(out), "environments", "", "", fmt.Sprintf("%+v", out))
 }
 
 // renameEnv moves everything filed under environment old to new.
