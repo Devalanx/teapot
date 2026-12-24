@@ -12,10 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/elitesoft/teapot/internal/dbexec"
 	"github.com/elitesoft/teapot/internal/guard"
 	"github.com/elitesoft/teapot/internal/httpexec"
 	"github.com/elitesoft/teapot/internal/policy"
@@ -39,6 +41,8 @@ type Config struct {
 	// Wait is how long a call blocks for the human to approve it or enter a missing
 	// secret before returning ask/deny. 0 = don't wait (tests, CLI).
 	Wait time.Duration
+	// SQL runs database queries; nil = the real drivers (dbexec.Drivers).
+	SQL SQLRunner
 }
 
 // Need is a human setup action a blocked call is waiting on. Kind is "secret" (the
@@ -53,6 +57,10 @@ type Need struct {
 	// Secrets: for a host need, the secrets this call would send to that host,
 	// so the human sees exactly what "allow" lets out.
 	Secrets []string `json:"secrets,omitempty"`
+	// Prefill for a "sql" need's setup form (AC-58).
+	Engine   string `json:"engine,omitempty"`
+	Database string `json:"database,omitempty"`
+	User     string `json:"user,omitempty"`
 }
 
 // Engine ties the collaborators together.
@@ -66,6 +74,7 @@ type Engine struct {
 	onNeed     func(Need)
 	wait       time.Duration
 	keyDir     string // where LocalKeys looks; "" = ~/.ssh
+	sql        SQLRunner
 
 	resMu   sync.Mutex
 	results map[string]result // paged outputs, see results.go
@@ -110,7 +119,11 @@ func New(cfg Config) *Engine {
 	if cfg.MaxPreview <= 0 {
 		cfg.MaxPreview = 8192
 	}
+	if cfg.SQL == nil {
+		cfg.SQL = dbexec.Drivers{}
+	}
 	return &Engine{
+		sql:   cfg.SQL,
 		store: cfg.Store, vault: cfg.Vault, red: cfg.Redactor,
 		exec: cfg.Executor, now: cfg.Now, maxPreview: cfg.MaxPreview,
 		onNeed: cfg.OnNeed, wait: cfg.Wait, approved: map[string]grant{},
@@ -331,8 +344,11 @@ func (e *Engine) RunActivity(ctx context.Context, id int64) (*CallResult, error)
 	if !ok {
 		return nil, fmt.Errorf("no activity %d", id)
 	}
-	if a.Method == "SSH" {
+	switch {
+	case a.Method == "SSH":
 		return nil, errors.New("re-running an SSH command from history is not supported yet")
+	case connectorMethod(a.Method):
+		return nil, fmt.Errorf("re-running a %s call from history is not supported yet", a.Method)
 	}
 	return e.Call(ctx, CallRequest{
 		Code: a.Code, Service: a.Service, Env: a.Env, Method: a.Method,
@@ -460,8 +476,11 @@ func (e *Engine) SetupAPI(service, env, host, mode, key, secret, value, access s
 		if secret == "" {
 			secret = "API_TOKEN"
 		}
-		if sshOnly(secret) {
+		switch {
+		case secret == SSHKeyName || secret == SSHKeyPassName || secret == SSHPasswordName || secret == SudoPasswordName:
 			return fmt.Errorf("%s is an SSH secret and can't be sent to an API", secret)
+		case loginOnly(secret):
+			return fmt.Errorf("%s is a login credential and can't be sent to an API", secret)
 		}
 		if value == "" {
 			return errors.New("paste the token or password")
@@ -540,7 +559,7 @@ func (e *Engine) Canonical() []store.Activity {
 	seen := map[string]bool{}
 	var out []store.Activity
 	for _, a := range e.store.ListActivity(store.ActivityFilter{}) { // newest-first
-		if a.Code == "" || a.Method == "SSH" || seen[a.Code] { // SSH rows aren't HTTP requests
+		if a.Code == "" || connectorMethod(a.Method) || seen[a.Code] { // SSH/SQL rows aren't HTTP requests
 			continue
 		}
 		seen[a.Code] = true
@@ -921,20 +940,17 @@ func fieldOr(v, def string) string {
 }
 
 // inject resolves each secret by name for this service+env and places it.
-// sshOnly: SSH login credentials never leave through HTTP (a user approving "allow
-// this host" can't tell which secret would ride along).
-func sshOnly(name string) bool {
-	switch name {
-	case SSHKeyName, SSHKeyPassName, SSHPasswordName, SudoPasswordName:
-		return true
-	}
-	return false
-}
+// loginOnly: login credentials (SSH, database, WinRM) never leave through HTTP (a
+// user approving "allow this host" can't tell which secret would ride along).
+func loginOnly(name string) bool { return slices.Contains(reservedSecretNames, name) }
 
 func (e *Engine) inject(out *httpexec.Request, service, env string, injs []store.Injection) error {
 	for _, in := range injs {
-		if sshOnly(in.Secret) {
+		switch {
+		case in.Secret == SSHKeyName || in.Secret == SSHKeyPassName || in.Secret == SSHPasswordName || in.Secret == SudoPasswordName:
 			return fmt.Errorf("secret %q is an SSH login credential — it is only ever used to log in over SSH, never sent in an HTTP call", in.Secret)
+		case loginOnly(in.Secret):
+			return fmt.Errorf("secret %q is a login credential and is only sent by its own connector, never in an HTTP call", in.Secret)
 		}
 		val, ok := e.vault.Get(service, env, in.Secret)
 		if !ok {

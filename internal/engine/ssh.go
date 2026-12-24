@@ -32,6 +32,11 @@ const (
 	defaultSSHTimeout = 60 * time.Second
 )
 
+// reservedSecretNames are login credentials; capture may not write them and HTTP
+// calls may not send them (AC-16, AC-52).
+var reservedSecretNames = []string{SSHKeyName, SSHKeyPassName, SSHPasswordName, SudoPasswordName,
+	DBPasswordName, DBClientCertName, DBClientKeyName, WinRMPasswordName}
+
 // secretRef matches {{secret.NAME}} (spaces inside the braces allowed).
 var secretRef = regexp.MustCompile(`\{\{\s*secret\.([A-Za-z0-9_.-]+)\s*\}\}`)
 
@@ -536,8 +541,11 @@ func compileCaptures(cs []Capture) ([]compiledCapture, error) {
 		if strings.TrimSpace(c.Name) == "" {
 			return nil, errors.New("capture needs a name")
 		}
-		if c.Name == SSHKeyName || c.Name == SSHKeyPassName || c.Name == SSHPasswordName || c.Name == SudoPasswordName {
+		switch {
+		case c.Name == SSHKeyName || c.Name == SSHKeyPassName || c.Name == SSHPasswordName || c.Name == SudoPasswordName:
 			return nil, fmt.Errorf("capture name %s is reserved for the SSH credential", c.Name)
+		case slices.Contains(reservedSecretNames, c.Name):
+			return nil, fmt.Errorf("capture name %s is reserved for a login credential", c.Name)
 		}
 		expr, ok := strings.CutPrefix(c.From, "regex:")
 		if !ok {
