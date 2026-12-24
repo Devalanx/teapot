@@ -9,17 +9,20 @@ import (
 
 // Service kinds, derived automatically from configuration and use — never set by hand.
 const (
-	KindSSH = "ssh" // at least one env is an SSH target
-	KindAPI = "api" // HTTP: default auth, an allowed host, or past HTTP calls
-	KindNew = "new" // nothing set up yet
+	KindSSH   = "ssh"   // at least one env is an SSH target
+	KindWinRM = "winrm" // at least one env is a Windows login
+	KindSQL   = "sql"   // at least one env is a database login
+	KindAPI   = "api"   // HTTP: default auth, an allowed host, or past HTTP calls
+	KindNew   = "new"   // nothing set up yet
 )
 
 // ServiceKind classifies a service and gives a one-line detail for the sidebar
-// (user@host for SSH, the first allowed host for an API). A service that is both
-// an SSH target and an API is filed as SSH (its primary use); also reports api.
+// (user@host for SSH and Windows, the login for SQL, the first allowed host for
+// an API). A service with several is filed as SSH, then WinRM, then SQL (its
+// primary use); also reports api.
 func (e *Engine) ServiceKind(s *store.Service) (kind, detail string, alsoAPI bool) {
-	var sshDetail, apiHost string
-	users := 0
+	var sshDetail, winDetail, sqlDetail, apiHost string
+	users, winLogins, logins := 0, 0, 0
 	for _, name := range store.EnvNames(s) {
 		en := s.Envs[name]
 		if en.SSH != nil {
@@ -30,6 +33,22 @@ func (e *Engine) ServiceKind(s *store.Service) (kind, detail string, alsoAPI boo
 				sshDetail = fmt.Sprintf("%d users · %s", users, net.JoinHostPort(h, p))
 			}
 		}
+		if en.DB != nil {
+			logins++
+			if sqlDetail == "" {
+				sqlDetail = dbLabel(en.DB)
+			} else {
+				sqlDetail = fmt.Sprintf("%d logins · %s %s", logins, en.DB.Engine, en.DB.Addr)
+			}
+		}
+		if en.WinRM != nil {
+			winLogins++
+			if winDetail == "" {
+				winDetail = en.WinRM.User + "@" + en.WinRM.Addr
+			} else {
+				winDetail = fmt.Sprintf("%d logins · %s", winLogins, en.WinRM.Addr)
+			}
+		}
 		if len(en.Hosts) > 0 && apiHost == "" {
 			apiHost = en.Hosts[0]
 		}
@@ -37,7 +56,7 @@ func (e *Engine) ServiceKind(s *store.Service) (kind, detail string, alsoAPI boo
 	isAPI := s.Auth != nil || s.Flow != nil || apiHost != ""
 	if !isAPI {
 		for _, a := range e.store.ListActivity(store.ActivityFilter{Service: s.Name, Limit: 50}) {
-			if a.Method != "SSH" {
+			if !connectorMethod(a.Method) {
 				isAPI = true
 				break
 			}
@@ -46,6 +65,10 @@ func (e *Engine) ServiceKind(s *store.Service) (kind, detail string, alsoAPI boo
 	switch {
 	case sshDetail != "":
 		return KindSSH, sshDetail, isAPI
+	case winDetail != "":
+		return KindWinRM, winDetail, isAPI
+	case sqlDetail != "":
+		return KindSQL, sqlDetail, isAPI
 	case isAPI:
 		if apiHost == "" {
 			apiHost = "no host allowed yet"

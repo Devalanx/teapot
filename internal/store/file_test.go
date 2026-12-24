@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -43,5 +44,36 @@ func TestOpenFileAbsentStartsEmpty(t *testing.T) {
 	}
 	if len(f.ListServices()) != 0 {
 		t.Fatal("absent file should start empty")
+	}
+}
+
+// Release notes: the first start of this release keeps a copy of store.json for rollback.
+func TestOpenFileKeepsRollbackBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "store.json")
+	first := []byte(`{"services":{}}`)
+	if err := os.WriteFile(path, first, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := OpenFile(path); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(path + ".bak-" + BackupTag)
+	if err != nil || string(b) != string(first) {
+		t.Fatalf("backup: %q %v", b, err)
+	}
+	_ = os.WriteFile(path, []byte(`{"services":{"a":{"name":"a","envs":{}}}}`), 0o600)
+	if _, err := OpenFile(path); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path + ".bak-" + BackupTag); string(b) != string(first) {
+		t.Fatal("the backup is written once and never replaced")
+	}
+	fresh := filepath.Join(t.TempDir(), "store.json")
+	if _, err := OpenFile(fresh); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fresh + ".bak-" + BackupTag); !os.IsNotExist(err) {
+		t.Fatal("no backup without a store")
 	}
 }

@@ -43,22 +43,29 @@ func curl(a store.Activity, resolve Resolver) (string, error) {
 		headers[k] = v
 	}
 
+	body := a.ReqBody
+	var extra, comments []string
 	for _, in := range a.Injections {
+		mode := strings.ToLower(in.Mode)
 		ph := "{{" + in.Secret + "}}"
 		var val string
-		if resolve != nil {
+		if resolve != nil && mode != "oauth2_cc" && mode != "sigv4" { // oauth2_cc's token is minted, never exported
 			v, ok := resolve(in.Secret)
 			if !ok {
 				return "", fmt.Errorf("secret %q not available for export", in.Secret)
 			}
 			val = v
 		}
-		switch strings.ToLower(in.Mode) {
+		switch mode {
 		case "bearer":
 			headers["Authorization"] = "Bearer " + or(resolve != nil, val, ph)
 		case "basic":
 			if resolve != nil {
-				headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(in.Key+":"+val))
+				cred := in.Key + ":" + val
+				if in.Key == "" {
+					cred = val + ":"
+				}
+				headers["Authorization"] = "Basic " + base64.StdEncoding.EncodeToString([]byte(cred))
 			} else {
 				headers["Authorization"] = "Basic " + ph
 			}
@@ -73,6 +80,25 @@ func curl(a store.Activity, resolve Resolver) (string, error) {
 			q.Set(in.Key, or(resolve != nil, val, ph))
 			u.RawQuery = q.Encode()
 			rawURL = u.String()
+		case "form":
+			if body != "" {
+				body += "&"
+			}
+			body += in.Key + "=" + or(resolve != nil, url.QueryEscape(val), ph)
+		case "sigv4":
+			id, sk := "{{AWS_ACCESS_KEY_ID}}", "{{AWS_SECRET_ACCESS_KEY}}"
+			if resolve != nil {
+				var ok1, ok2 bool
+				id, ok1 = resolve("AWS_ACCESS_KEY_ID")
+				sk, ok2 = resolve("AWS_SECRET_ACCESS_KEY")
+				if !ok1 || !ok2 {
+					return "", fmt.Errorf("AWS keys not available for export")
+				}
+			}
+			extra = append(extra, "  --aws-sigv4 "+shquote("aws:amz:"+in.Region+":"+in.AWSService), "  --user "+shquote(id+":"+sk))
+		case "oauth2_cc":
+			headers["Authorization"] = "Bearer {{OAUTH2_TOKEN}}"
+			comments = append(comments, "# OAUTH2_TOKEN: POST "+in.TokenURL+" with grant_type=client_credentials, client_id="+in.Key+" and the client secret "+in.Secret)
 		default:
 			return "", fmt.Errorf("unknown injection mode %q", in.Mode)
 		}
@@ -87,10 +113,15 @@ func curl(a store.Activity, resolve Resolver) (string, error) {
 	for _, k := range names {
 		lines = append(lines, fmt.Sprintf("  -H %s", shquote(k+": "+headers[k])))
 	}
-	if a.ReqBody != "" {
-		lines = append(lines, "  --data-raw "+shquote(a.ReqBody))
+	lines = append(lines, extra...)
+	if body != "" {
+		lines = append(lines, "  --data-raw "+shquote(body))
 	}
-	return strings.Join(lines, " \\\n"), nil
+	out := strings.Join(lines, " \\\n")
+	if len(comments) > 0 {
+		out = strings.Join(comments, "\n") + "\n" + out
+	}
+	return out, nil
 }
 
 func or(cond bool, a, b string) string {

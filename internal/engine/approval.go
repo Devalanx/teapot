@@ -48,6 +48,13 @@ func httpApprovalCode(r CallRequest) string {
 		w(in.Mode)
 		w(in.Key)
 		w(in.Secret)
+		if in.TokenURL+in.Scope+in.ClientAuth+in.Region+in.AWSService != "" { // older calls keep their fingerprint
+			w(in.TokenURL)
+			w(in.Scope)
+			w(in.ClientAuth)
+			w(in.Region)
+			w(in.AWSService)
+		}
 	}
 	return r.Code + "\x00req:" + hex.EncodeToString(h.Sum(nil)[:16])
 }
@@ -186,8 +193,8 @@ func (e *Engine) Deny(id int64) bool {
 // recordDecision keeps the human's decision in the approval history.
 func (e *Engine) recordDecision(p Pending, decision string, minutes int) {
 	kind, action := "api", p.Method+" "+e.red.Mask(p.URL)
-	if p.Method == "SSH" {
-		kind, action = "ssh", p.Code // already masked: the command as the human saw it
+	if connectorMethod(p.Method) {
+		kind, action = strings.ToLower(p.Method), p.Code // already masked: the request as the human saw it
 	}
 	if decision != "duration" {
 		minutes = 0
@@ -224,8 +231,13 @@ func (e *Engine) ApprovalHistory(service string) []ApprovalEntry {
 			continue
 		}
 		kind, action := "api", strings.SplitN(parts[2], "\x00", 2)[0]
-		if strings.HasPrefix(action, "ssh") {
+		switch {
+		case strings.HasPrefix(action, "ssh"):
 			kind = "ssh"
+		case strings.HasPrefix(action, "sql:"):
+			kind = "sql"
+		case strings.HasPrefix(action, "winrm:"):
+			kind = "winrm"
 		}
 		out = append(out, ApprovalEntry{ApprovalRecord: store.ApprovalRecord{Key: k, Service: parts[0], Env: parts[1],
 			Kind: kind, Action: action, Decision: "always"}, Active: true})

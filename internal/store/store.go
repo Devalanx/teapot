@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -139,6 +140,15 @@ func (m *Memory) ListServices() []*Service {
 }
 
 func (m *Memory) UpsertEnv(service string, env Env) error {
+	kinds := 0
+	for _, set := range []bool{env.SSH != nil, env.DB != nil, env.WinRM != nil} {
+		if set {
+			kinds++
+		}
+	}
+	if kinds > 1 {
+		return fmt.Errorf("environment %q: an environment holds one kind of endpoint (SSH, WinRM or database), not two", env.Name)
+	}
 	if err := CheckName("environment", env.Name); err != nil {
 		return err
 	}
@@ -160,6 +170,8 @@ func (m *Memory) UpsertEnv(service string, env Env) error {
 	if env.Hosts == nil {
 		env.Hosts = []string{}
 	}
+	env.SSH, env.DB, env.WinRM = copySSH(env.SSH), copyDB(env.DB), copyWinRM(env.WinRM) // the caller keeps its own copy
+	env.API = copyAPI(env.API)
 	s.Envs[env.Name] = env
 	return nil
 }
@@ -350,12 +362,72 @@ func (m *Memory) GetEnv(service, env string) (Env, bool) {
 		return Env{}, false
 	}
 	e, ok := s.Envs[env]
-	if ok && e.SSH != nil { // don't hand out a pointer into the store
-		ssh := *e.SSH
-		ssh.ReadOnly = append([]string(nil), ssh.ReadOnly...)
-		e.SSH = &ssh
-	}
+	e.SSH, e.DB, e.WinRM = copySSH(e.SSH), copyDB(e.DB), copyWinRM(e.WinRM) // don't hand out a pointer into the store
+	e.API = copyAPI(e.API)
 	return e, ok
+}
+
+// copySSH deep-copies an endpoint, so the store and its callers never share one.
+func copySSH(p *SSHEndpoint) *SSHEndpoint {
+	if p == nil {
+		return nil
+	}
+	ssh := *p
+	ssh.ReadOnly = append([]string(nil), ssh.ReadOnly...)
+	if ssh.Via != nil {
+		via := *ssh.Via
+		ssh.Via = &via
+	}
+	return &ssh
+}
+
+// copyDB deep-copies a DB endpoint, like copySSH.
+func copyDB(p *DBEndpoint) *DBEndpoint {
+	if p == nil {
+		return nil
+	}
+	db := *p
+	db.ReadOnly = append([]string(nil), db.ReadOnly...)
+	if db.Via != nil {
+		via := *db.Via
+		db.Via = &via
+	}
+	return &db
+}
+
+// copyWinRM deep-copies a WinRM endpoint, like copySSH.
+func copyWinRM(p *WinRMEndpoint) *WinRMEndpoint {
+	if p == nil {
+		return nil
+	}
+	w := *p
+	w.ReadOnly = append([]string(nil), w.ReadOnly...)
+	if w.Via != nil {
+		via := *w.Via
+		w.Via = &via
+	}
+	return &w
+}
+
+// copyAPI deep-copies an API env's HTTP settings, like copySSH.
+func copyAPI(p *APIOptions) *APIOptions {
+	if p == nil {
+		return nil
+	}
+	a := *p
+	if p.Pins != nil {
+		a.Pins = make(map[string]string, len(p.Pins))
+		for k, v := range p.Pins {
+			a.Pins[k] = v
+		}
+	}
+	if p.Via != nil {
+		v := *p.Via
+		a.Via = &v
+	}
+	a.ReadPaths = append([]string(nil), p.ReadPaths...)
+	a.GraphQLPaths = append([]string(nil), p.GraphQLPaths...)
+	return &a
 }
 
 func (m *Memory) AppendActivity(a Activity) (int64, error) {
@@ -428,11 +500,8 @@ func cloneService(s *Service) *Service {
 	for k, v := range s.Envs {
 		hosts := append([]string(nil), v.Hosts...)
 		v.Hosts = hosts
-		if v.SSH != nil {
-			ssh := *v.SSH
-			ssh.ReadOnly = append([]string(nil), ssh.ReadOnly...)
-			v.SSH = &ssh
-		}
+		v.SSH, v.DB, v.WinRM = copySSH(v.SSH), copyDB(v.DB), copyWinRM(v.WinRM)
+		v.API = copyAPI(v.API)
 		cp.Envs[k] = v
 	}
 	return cp

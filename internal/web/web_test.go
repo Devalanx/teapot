@@ -13,15 +13,23 @@ import (
 	"github.com/elitesoft/teapot/internal/engine"
 	"github.com/elitesoft/teapot/internal/httpexec"
 	"github.com/elitesoft/teapot/internal/redact"
+	"github.com/elitesoft/teapot/internal/sshexec/sshtest"
 	"github.com/elitesoft/teapot/internal/store"
 	"github.com/elitesoft/teapot/internal/vault"
 )
 
 func testServer(t *testing.T) (*Server, *httptest.Server, *engine.Engine) {
 	t.Helper()
+	return testServerWith(t, engine.Config{})
+}
+
+// testServerWith is testServer with extra engine settings (e.g. a fake SQL runner).
+func testServerWith(t *testing.T, cfg engine.Config) (*Server, *httptest.Server, *engine.Engine) {
+	t.Helper()
 	red := redact.New()
 	v, _ := vault.Open(&vault.MemPersister{}, "pw", red)
-	eng := engine.New(engine.Config{Store: store.NewMemory(), Vault: v, Redactor: red, Executor: httpexec.New()})
+	cfg.Store, cfg.Vault, cfg.Redactor, cfg.Executor = store.NewMemory(), v, red, httpexec.New()
+	eng := engine.New(cfg)
 	s := New(eng)
 	ts := httptest.NewServer(s.mux)
 	t.Cleanup(ts.Close)
@@ -205,5 +213,40 @@ func TestLaunchCodeIsOneTime(t *testing.T) {
 	r = do(t, ts, s.Token(), "GET", "/api/reveal?service=x&env=dev&name=K", nil)
 	if b, _ := io.ReadAll(r.Body); strings.Contains(string(b), "v-123456") {
 		t.Fatal("reveal endpoint must be gone")
+	}
+}
+
+// AC-19 (console): the host key of a server behind a jump host is fetched through
+// it, and saving keeps the jump host.
+func TestSSHHostKeyThroughJumpHost(t *testing.T) {
+	s, ts, e := testServer(t)
+	a, tgt := sshtest.New(t, "a-pw", nil), sshtest.New(t, "t-pw", nil)
+	if err := e.SetupSSH(engine.SSHSetup{Service: "bastion", Env: "ops", Addr: a.Addr, User: "ops", HostKey: a.HostKey, Password: "a-pw", Access: "ask"}); err != nil {
+		t.Fatal(err)
+	}
+	r := do(t, ts, s.token, "POST", "/api/ssh/hostkey", map[string]any{"addr": tgt.Addr, "via": map[string]string{"service": "bastion", "env": "ops"}})
+	if r.StatusCode != 200 {
+		b, _ := readAll(r)
+		t.Fatalf("status %d: %s", r.StatusCode, b)
+	}
+	var got struct{ Key string }
+	json.NewDecoder(r.Body).Decode(&got)
+	if got.Key != tgt.HostKey {
+		t.Fatal("got the wrong host key")
+	}
+	if f := a.Forwarded(); len(f) != 1 || f[0] != tgt.Addr {
+		t.Fatalf("not fetched through the jump host: %v", f)
+	}
+	r = do(t, ts, s.token, "POST", "/api/ssh/setup", map[string]string{"service": "app", "addr": tgt.Addr, "user": "deploy",
+		"hostKey": tgt.HostKey, "password": "t-pw", "access": "open", "viaService": "bastion", "viaEnv": "ops"})
+	if r.StatusCode != 200 {
+		b, _ := readAll(r)
+		t.Fatalf("setup status %d: %s", r.StatusCode, b)
+	}
+	if f := a.Forwarded(); len(f) != 2 {
+		t.Fatalf("save must re-check the key through the jump host: %v", f)
+	}
+	if res, err := e.SSHExec(context.Background(), engine.SSHRequest{Service: "app", Env: "deploy", Command: "id"}); err != nil || res.Stdout != "ran: id\n" {
+		t.Fatalf("call through the saved jump host: %+v %v", res, err)
 	}
 }

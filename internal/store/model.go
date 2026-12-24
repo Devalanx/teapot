@@ -21,24 +21,87 @@ import (
 // level. Hosts is the exfil guard — empty means unrestricted, non-empty means only
 // those hosts may be targeted.
 type Env struct {
-	Name     string        `json:"name"`
-	BaseURL  string        `json:"base_url,omitempty"` // convenience; the agent may also send a full URL
-	Hosts    []string      `json:"hosts"`              // allowlist (hostnames, no port); empty = unrestricted
-	Access   policy.Access `json:"access"`
-	Disabled bool          `json:"disabled,omitempty"` // a disabled env rejects all agent calls
-	SSH      *SSHEndpoint  `json:"ssh,omitempty"`      // set = this env is an SSH target
+	Name     string         `json:"name"`
+	BaseURL  string         `json:"base_url,omitempty"` // convenience; the agent may also send a full URL
+	Hosts    []string       `json:"hosts"`              // allowlist (hostnames, no port); empty = unrestricted
+	Access   policy.Access  `json:"access"`
+	Disabled bool           `json:"disabled,omitempty"` // a disabled env rejects all agent calls
+	SSH      *SSHEndpoint   `json:"ssh,omitempty"`      // set = this env is an SSH target
+	DB       *DBEndpoint    `json:"db,omitempty"`       // set = this env is a database login
+	WinRM    *WinRMEndpoint `json:"winrm,omitempty"`    // set = this env is a Windows login (WinRM)
+	API      *APIOptions    `json:"api,omitempty"`      // HTTP settings of an API env (trust, jump host, read rules)
 }
+
+// HasEndpoint reports whether e is a login (SSH, database or Windows) rather than
+// an API environment.
+func (e Env) HasEndpoint() bool { return e.SSH != nil || e.DB != nil || e.WinRM != nil }
 
 // SSHEndpoint makes an env an SSH target. HostKey is the human-confirmed pinned
 // server key (authorized_keys form). ReadOnly lists command prefixes the agent may
 // run without approval in a guarded env; nil = policy.DefaultReadOnly. Credentials
 // live in the vault as SSH_KEY (+ optional SSH_KEY_PASSPHRASE) or SSH_PASSWORD.
+// Via, when set, is the SSH server (service/env) to connect through.
 type SSHEndpoint struct {
 	Addr     string   `json:"addr"`
 	User     string   `json:"user"`
 	HostKey  string   `json:"host_key,omitempty"`
 	KeyFile  string   `json:"key_file,omitempty"` // private key used in place (e.g. ~/.ssh/id_ed25519); wins over a stored SSH_KEY
 	ReadOnly []string `json:"read_only,omitempty"`
+	Via      *ViaRef  `json:"via,omitempty"`
+}
+
+// ViaRef names a set-up SSH env used as a jump host.
+type ViaRef struct {
+	Service string `json:"service"`
+	Env     string `json:"env"`
+}
+
+func (v ViaRef) String() string { return v.Service + "/" + v.Env }
+
+// DBEndpoint makes an env a database login (one user on one database). The
+// password or client certificate lives in the vault (DB_PASSWORD, DB_CLIENT_CERT,
+// DB_CLIENT_KEY). CertPin is the SHA-256 (hex) of the server's TLS leaf
+// certificate; CA is an optional PEM to verify the chain. Both are public.
+type DBEndpoint struct {
+	Engine   string   `json:"engine"` // postgres | mysql | sqlserver
+	Addr     string   `json:"addr"`   // host:port
+	Database string   `json:"database,omitempty"`
+	User     string   `json:"user"`
+	Login    string   `json:"login,omitempty"` // "" password | cert | windows
+	TLS      string   `json:"tls"`             // disable | require | verify-ca | verify-full
+	CertPin  string   `json:"cert_pin,omitempty"`
+	CA       string   `json:"ca,omitempty"`
+	ReadOnly []string `json:"read_only,omitempty"` // extra read statements (leading words)
+	Via      *ViaRef  `json:"via,omitempty"`
+}
+
+// WinRMEndpoint makes an env a Windows login over WinRM. The password lives in the
+// vault as WINRM_PASSWORD. HTTPS (default) pins the server's TLS leaf certificate
+// (CertPin, SHA-256 hex, public); HTTP is allowed only through Via. ReadOnly adds
+// read cmdlets (Verb-Noun, or Verb- for every noun).
+type WinRMEndpoint struct {
+	Addr     string   `json:"addr"`            // host:port
+	User     string   `json:"user"`            // user, DOMAIN\user or user@domain
+	Login    string   `json:"login,omitempty"` // "" NTLM | basic (HTTPS, local accounts)
+	HTTP     bool     `json:"http,omitempty"`  // plain HTTP (5985), only through Via
+	CertPin  string   `json:"cert_pin,omitempty"`
+	ReadOnly []string `json:"read_only,omitempty"`
+	Via      *ViaRef  `json:"via,omitempty"`
+}
+
+// APIOptions are an API env's HTTP settings (spec §6, HTTP column). Pins maps a
+// host (lower case) to the SHA-256 (hex) of its pinned TLS leaf certificate; CA is
+// a PEM for a private CA. Both are public. ClientCert presents HTTP_CLIENT_CERT and
+// HTTP_CLIENT_KEY from the vault (mTLS). Via is the SSH server to go through (it
+// needs a non-empty Hosts). ReadPaths are POST paths that only read; GraphQLPaths
+// are GraphQL endpoints besides any path ending in /graphql.
+type APIOptions struct {
+	CA           string            `json:"ca,omitempty"`
+	Pins         map[string]string `json:"pins,omitempty"`
+	ClientCert   bool              `json:"client_cert,omitempty"`
+	Via          *ViaRef           `json:"via,omitempty"`
+	ReadPaths    []string          `json:"read_paths,omitempty"`
+	GraphQLPaths []string          `json:"graphql_paths,omitempty"`
 }
 
 // Service is an API the agent calls, with one or more environments. Auth is the
@@ -69,13 +132,19 @@ type AuthFlow struct {
 }
 
 // Injection describes how a secret is placed into a request, WITHOUT the value.
-// Mode ∈ {bearer, basic, header, query}. Key is the header name, query key, or
-// basic-auth username as appropriate. Secret is the secret NAME (never the value),
-// so an activity can be replayed/exported as a {{Secret}} placeholder.
+// Mode ∈ {bearer, basic, header, query, form, oauth2_cc, sigv4}. Key is the header
+// name, query key, form field, basic-auth username or OAuth2 client id. Secret is
+// the secret NAME (never the value), so an activity can be replayed or exported as
+// a {{Secret}} placeholder. oauth2_cc and sigv4 are set up by the human only.
 type Injection struct {
-	Mode   string `json:"mode"`
-	Key    string `json:"key,omitempty"`
-	Secret string `json:"secret"`
+	Mode       string `json:"mode"`
+	Key        string `json:"key,omitempty"`
+	Secret     string `json:"secret"`
+	TokenURL   string `json:"token_url,omitempty"`   // oauth2_cc
+	Scope      string `json:"scope,omitempty"`       // oauth2_cc
+	ClientAuth string `json:"client_auth,omitempty"` // oauth2_cc: "" (form body) | basic
+	Region     string `json:"region,omitempty"`      // sigv4, e.g. us-east-1
+	AWSService string `json:"aws_service,omitempty"` // sigv4, e.g. s3, execute-api
 }
 
 // Activity is one logged call. The response body is already redacted and capped,

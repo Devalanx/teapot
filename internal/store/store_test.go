@@ -1,6 +1,8 @@
 package store
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,5 +120,165 @@ func TestFileTwoProcessesDontClobber(t *testing.T) {
 	ib, _ := b.AppendActivity(Activity{Code: "y"})
 	if ia == ib {
 		t.Fatalf("activity ids collide across processes: %d", ia)
+	}
+}
+
+// Old store.json (no "via") still loads; a via round-trips (spec AC-49, Via part);
+// a returned env never shares Via with the store.
+func TestEnvViaJSON(t *testing.T) {
+	var old Env
+	if err := json.Unmarshal([]byte(`{"name":"ops","hosts":[],"ssh":{"addr":"b:22","user":"ops","host_key":"k"}}`), &old); err != nil {
+		t.Fatal(err)
+	}
+	if old.SSH == nil || old.SSH.Via != nil {
+		t.Fatalf("old env: %+v", old.SSH)
+	}
+	in := Env{Name: "deploy", SSH: &SSHEndpoint{Addr: "t:22", User: "deploy", HostKey: "k", Via: &ViaRef{Service: "bastion", Env: "ops"}}}
+	b, _ := json.Marshal(in)
+	var out Env
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.SSH.Via == nil || *out.SSH.Via != (ViaRef{Service: "bastion", Env: "ops"}) {
+		t.Fatalf("via lost: %s", b)
+	}
+	if out.SSH.Via.String() != "bastion/ops" {
+		t.Fatal(out.SSH.Via.String())
+	}
+
+	m := NewMemory()
+	m.UpsertService("app")
+	m.UpsertEnv("app", in)
+	got, _ := m.GetEnv("app", "deploy")
+	got.SSH.Via.Service = "changed"
+	if again, _ := m.GetEnv("app", "deploy"); again.SSH.Via.Service != "bastion" {
+		t.Fatal("a returned env shares Via with the store")
+	}
+}
+
+// AC-49: a store.json from the current release (no "db") loads; a DB endpoint round-trips.
+func TestEnvDBJSON(t *testing.T) {
+	var old Env
+	if err := json.Unmarshal([]byte(`{"name":"prod","hosts":[]}`), &old); err != nil || old.DB != nil {
+		t.Fatalf("old env: %+v %v", old, err)
+	}
+	in := Env{Name: "app_ro", Hosts: []string{}, DB: &DBEndpoint{Engine: "postgres", Addr: "db:5432", Database: "shop", User: "app_ro",
+		TLS: "verify-full", CertPin: "ab", ReadOnly: []string{"CALL r"}, Via: &ViaRef{Service: "bastion", Env: "ops"}}}
+	b, _ := json.Marshal(in)
+	var out Env
+	if err := json.Unmarshal(b, &out); err != nil || out.DB == nil || *out.DB.Via != *in.DB.Via || out.DB.ReadOnly[0] != "CALL r" {
+		t.Fatalf("round trip: %s → %+v", b, out.DB)
+	}
+}
+
+// AC-51: one endpoint kind per env; the store hands out copies.
+func TestUpsertEnvOneKind(t *testing.T) {
+	m := NewMemory()
+	err := m.UpsertEnv("x", Env{Name: "e", SSH: &SSHEndpoint{Addr: "h", User: "u"}, DB: &DBEndpoint{Engine: "postgres", Addr: "h:5432", User: "u"}})
+	if err == nil || !strings.Contains(err.Error(), "one kind of endpoint") {
+		t.Fatalf("two kinds must be refused: %v", err)
+	}
+	db := &DBEndpoint{Engine: "postgres", Addr: "h:5432", User: "u", Via: &ViaRef{Service: "b", Env: "o"}}
+	if err := m.UpsertEnv("x", Env{Name: "e", DB: db}); err != nil {
+		t.Fatal(err)
+	}
+	db.Via.Env = "changed"
+	got, _ := m.GetEnv("x", "e")
+	got.DB.ReadOnly = append(got.DB.ReadOnly, "X")
+	got.DB.Via.Env = "changed too"
+	again, _ := m.GetEnv("x", "e")
+	if again.DB.Via.Env != "o" || len(again.DB.ReadOnly) != 0 {
+		t.Fatalf("store shares the endpoint: %+v", again.DB)
+	}
+	s, _ := m.GetService("x")
+	s.Envs["e"].DB.Via.Env = "via clone"
+	if again, _ = m.GetEnv("x", "e"); again.DB.Via.Env != "o" {
+		t.Fatal("GetService shares the endpoint")
+	}
+	for _, bad := range []Env{
+		{Name: "e2", SSH: &SSHEndpoint{Addr: "h", User: "u"}, WinRM: &WinRMEndpoint{Addr: "h:5986", User: "u"}},
+		{Name: "e3", DB: &DBEndpoint{Engine: "postgres", Addr: "h:5432", User: "u"}, WinRM: &WinRMEndpoint{Addr: "h:5986", User: "u"}},
+	} {
+		if err := m.UpsertEnv("x", bad); err == nil || !strings.Contains(err.Error(), "SSH, WinRM or database") {
+			t.Fatalf("two kinds must be refused: %v", err)
+		}
+	}
+	w := &WinRMEndpoint{Addr: "h:5986", User: "u", ReadOnly: []string{}, Via: &ViaRef{Service: "b", Env: "o"}}
+	if err := m.UpsertEnv("x", Env{Name: "w", WinRM: w}); err != nil {
+		t.Fatal(err)
+	}
+	w.Via.Env = "changed"
+	gw, _ := m.GetEnv("x", "w")
+	gw.WinRM.Via.Env = "changed too"
+	if again, _ := m.GetEnv("x", "w"); again.WinRM.Via.Env != "o" {
+		t.Fatalf("store shares the WinRM endpoint: %+v", again.WinRM)
+	}
+	s, _ = m.GetService("x")
+	s.Envs["w"].WinRM.Via.Env = "via clone"
+	if again, _ := m.GetEnv("x", "w"); again.WinRM.Via.Env != "o" {
+		t.Fatal("GetService shares the WinRM endpoint")
+	}
+}
+
+// AC-49: old JSON loads; a WinRM endpoint round-trips.
+func TestEnvWinRMJSON(t *testing.T) {
+	var old Env
+	if err := json.Unmarshal([]byte(`{"name":"prod","hosts":[]}`), &old); err != nil || old.WinRM != nil {
+		t.Fatalf("old env: %+v %v", old, err)
+	}
+	in := Env{Name: "admin", Hosts: []string{}, WinRM: &WinRMEndpoint{Addr: "win:5986", User: `CORP\admin`, CertPin: "ab",
+		ReadOnly: []string{"Show-Report"}, Via: &ViaRef{Service: "bastion", Env: "ops"}}}
+	b, _ := json.Marshal(in)
+	var out Env
+	if err := json.Unmarshal(b, &out); err != nil || out.WinRM == nil || out.WinRM.User != `CORP\admin` || *out.WinRM.Via != *in.WinRM.Via {
+		t.Fatalf("round trip: %s → %+v", b, out.WinRM)
+	}
+	if !out.HasEndpoint() || old.HasEndpoint() {
+		t.Fatal("HasEndpoint")
+	}
+}
+
+// AC-49: an env without API settings round-trips unchanged; API settings and the
+// new injection fields persist.
+func TestEnvAPIJSON(t *testing.T) {
+	old := []byte(`{"name":"prod","hosts":["api.x"],"access":1}`)
+	var e Env
+	if err := json.Unmarshal(old, &e); err != nil || e.API != nil {
+		t.Fatalf("%+v %v", e, err)
+	}
+	if b, _ := json.Marshal(e); strings.Contains(string(b), `"api"`) {
+		t.Fatalf("an env without API settings must not write them: %s", b)
+	}
+	e.API = &APIOptions{Pins: map[string]string{"api.x": strings.Repeat("ab", 32)}, ClientCert: true,
+		Via: &ViaRef{Service: "bastion", Env: "ops"}, ReadPaths: []string{"/search"}, GraphQLPaths: []string{"/gql"}}
+	b, _ := json.Marshal(e)
+	var back Env
+	if err := json.Unmarshal(b, &back); err != nil || back.API == nil || back.API.Pins["api.x"] == "" || !back.API.ClientCert ||
+		back.API.Via.Env != "ops" || back.API.ReadPaths[0] != "/search" || back.API.GraphQLPaths[0] != "/gql" {
+		t.Fatalf("%s → %+v", b, back.API)
+	}
+	in := Injection{Mode: "oauth2_cc", Key: "cid", Secret: "OAUTH_CLIENT_SECRET", TokenURL: "https://login.x/token", Scope: "read", ClientAuth: "basic"}
+	b, _ = json.Marshal(in)
+	var inBack Injection
+	if json.Unmarshal(b, &inBack) != nil || inBack != in {
+		t.Fatalf("%s", b)
+	}
+}
+
+// GetEnv hands out a copy: changing the returned API settings doesn't touch the store.
+func TestGetEnvCopiesAPI(t *testing.T) {
+	m := NewMemory()
+	_, _ = m.UpsertService("api")
+	if err := m.UpsertEnv("api", Env{Name: "prod", Hosts: []string{"api.x"},
+		API: &APIOptions{Pins: map[string]string{"api.x": "p"}, ReadPaths: []string{"/a"}, Via: &ViaRef{Service: "b", Env: "o"}}}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := m.GetEnv("api", "prod")
+	got.API.Pins["api.x"] = "changed"
+	got.API.ReadPaths[0] = "/changed"
+	got.API.Via.Env = "changed"
+	again, _ := m.GetEnv("api", "prod")
+	if again.API.Pins["api.x"] != "p" || again.API.ReadPaths[0] != "/a" || again.API.Via.Env != "o" {
+		t.Fatalf("store changed through a copy: %+v", again.API)
 	}
 }

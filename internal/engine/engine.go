@@ -12,10 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/elitesoft/teapot/internal/dbexec"
 	"github.com/elitesoft/teapot/internal/guard"
 	"github.com/elitesoft/teapot/internal/httpexec"
 	"github.com/elitesoft/teapot/internal/policy"
@@ -23,6 +25,7 @@ import (
 	"github.com/elitesoft/teapot/internal/sshexec"
 	"github.com/elitesoft/teapot/internal/store"
 	"github.com/elitesoft/teapot/internal/vault"
+	"github.com/elitesoft/teapot/internal/winrmexec"
 )
 
 // Config wires the engine's collaborators. Store, Vault and Redactor are required.
@@ -39,6 +42,10 @@ type Config struct {
 	// Wait is how long a call blocks for the human to approve it or enter a missing
 	// secret before returning ask/deny. 0 = don't wait (tests, CLI).
 	Wait time.Duration
+	// SQL runs database queries; nil = the real drivers (dbexec.Drivers).
+	SQL SQLRunner
+	// WinRM runs PowerShell on Windows servers; nil = the real client (winrmexec.Client).
+	WinRM WinRMRunner
 }
 
 // Need is a human setup action a blocked call is waiting on. Kind is "secret" (the
@@ -53,6 +60,10 @@ type Need struct {
 	// Secrets: for a host need, the secrets this call would send to that host,
 	// so the human sees exactly what "allow" lets out.
 	Secrets []string `json:"secrets,omitempty"`
+	// Prefill for a "sql" need's setup form (AC-58).
+	Engine   string `json:"engine,omitempty"`
+	Database string `json:"database,omitempty"`
+	User     string `json:"user,omitempty"`
 	// Auth: for an "api" need, the auth method Teapot preselects in the form.
 	Auth *AuthGuess `json:"auth,omitempty"`
 }
@@ -68,6 +79,8 @@ type Engine struct {
 	onNeed     func(Need)
 	wait       time.Duration
 	keyDir     string // where LocalKeys looks; "" = ~/.ssh
+	sql        SQLRunner
+	winrm      WinRMRunner
 
 	resMu   sync.Mutex
 	results map[string]result // paged outputs, see results.go
@@ -113,7 +126,15 @@ func New(cfg Config) *Engine {
 	if cfg.MaxPreview <= 0 {
 		cfg.MaxPreview = 8192
 	}
+	if cfg.SQL == nil {
+		cfg.SQL = dbexec.Drivers{}
+	}
+	if cfg.WinRM == nil {
+		cfg.WinRM = winrmexec.Client{}
+	}
 	return &Engine{
+		sql:   cfg.SQL,
+		winrm: cfg.WinRM,
 		store: cfg.Store, vault: cfg.Vault, red: cfg.Redactor,
 		exec: cfg.Executor, now: cfg.Now, maxPreview: cfg.MaxPreview,
 		onNeed: cfg.OnNeed, wait: cfg.Wait, approved: map[string]grant{},
@@ -294,6 +315,19 @@ func (e *Engine) DeleteSecret(service, name string) error {
 // DeleteService removes a service entirely: its config, default auth, and every
 // secret value in every environment. The activity log is kept as history.
 func (e *Engine) DeleteService(name string) error {
+	if svc, ok := e.store.GetService(name); ok { // a jump host in use stays: users in this service go with it
+		for env := range svc.Envs {
+			var others []string
+			for _, u := range e.viaUsers(name, env) {
+				if !strings.HasPrefix(u, name+"/") {
+					others = append(others, u)
+				}
+			}
+			if len(others) > 0 {
+				return fmt.Errorf("%s/%s is the jump host for %s — change those first", name, env, strings.Join(others, ", "))
+			}
+		}
+	}
 	if svc, ok := e.store.GetService(name); ok {
 		for env := range svc.Envs {
 			for _, n := range e.vault.Names(name, env) {
@@ -321,12 +355,21 @@ func (e *Engine) RunActivity(ctx context.Context, id int64) (*CallResult, error)
 	if !ok {
 		return nil, fmt.Errorf("no activity %d", id)
 	}
-	if a.Method == "SSH" {
+	switch {
+	case a.Method == "SSH":
 		return nil, errors.New("re-running an SSH command from history is not supported yet")
+	case connectorMethod(a.Method):
+		return nil, fmt.Errorf("re-running a %s call from history is not supported yet", a.Method)
+	}
+	injs := make([]store.Injection, 0, len(a.Injections))
+	for _, in := range a.Injections {
+		if !userOnlyMode(in.Mode) { // the service's own auth: callOnce applies it again
+			injs = append(injs, in)
+		}
 	}
 	return e.Call(ctx, CallRequest{
 		Code: a.Code, Service: a.Service, Env: a.Env, Method: a.Method,
-		URL: a.URL, Headers: a.ReqHeaders, Body: a.ReqBody, Injections: a.Injections,
+		URL: a.URL, Headers: a.ReqHeaders, Body: a.ReqBody, Injections: injs,
 	})
 }
 
@@ -365,7 +408,7 @@ func (e *Engine) SecretDisabled(service, env, name string) bool {
 // RevealSecret returns a secret's value for the HUMAN console (loopback, token-
 // gated). The agent never gets this; the human is the trust root. ok=false if unset.
 func (e *Engine) RevealSecret(service, env, name string) (string, bool) {
-	if name == SSHKeyName || name == SSHKeyPassName {
+	if name == SSHKeyName || name == SSHKeyPassName || name == HTTPClientKeyName {
 		return "", false // private keys are used, never shown
 	}
 	return e.vault.Get(service, env, name)
@@ -429,93 +472,6 @@ func (e *Engine) SetAuth(service, mode, key, secret string) error {
 	return e.store.SetServiceAuth(service, &store.Injection{Mode: mode, Key: key, Secret: secret})
 }
 
-// APISetup is the user's answer to an "api" need. ForService/ForEnv name the
-// request being answered; Service/Env are where the user chose to put the API.
-type APISetup struct {
-	ForService, ForEnv string
-	Service, Env       string
-	Host               string
-	Mode, Key          string // auth: bearer | basic | header | query | none
-	Secret, Value      string // secret name and its value (never shown again)
-	Access             string // "" keeps the env's level
-}
-
-// SetupAPI answers an "api" need in one step: allow the host, store the token and
-// make it the service's auth, and set the access level. The agent's waiting call
-// then goes on, under the name/env the user picked.
-func (e *Engine) SetupAPI(a APISetup) error {
-	a.Service, a.Env, a.Host = strings.TrimSpace(a.Service), strings.TrimSpace(a.Env), strings.TrimSpace(a.Host)
-	if a.Service == "" {
-		a.Service = a.ForService
-	}
-	if a.Env == "" {
-		a.Env = a.ForEnv
-	}
-	if a.Host == "" {
-		return errors.New("host is required")
-	}
-	if err := store.CheckName("environment", a.Env); err != nil {
-		return err
-	}
-	var acc policy.Access
-	if a.Access != "" {
-		v, ok := policy.ParseAccess(a.Access)
-		if !ok {
-			return fmt.Errorf("bad access level %q", a.Access)
-		}
-		acc = v
-	}
-	switch a.Mode {
-	case "none":
-	case "bearer", "basic", "header", "query":
-		if a.Secret == "" {
-			a.Secret = "API_TOKEN"
-		}
-		if sshOnly(a.Secret) {
-			return fmt.Errorf("%s is an SSH secret and can't be sent to an API", a.Secret)
-		}
-		if a.Value == "" {
-			return errors.New("paste the token or password")
-		}
-		if (a.Mode == "header" || a.Mode == "query") && strings.TrimSpace(a.Key) == "" {
-			return fmt.Errorf("%s auth needs a name (header name or query parameter)", a.Mode)
-		}
-	default:
-		return fmt.Errorf("unknown auth mode %q", a.Mode)
-	}
-	if err := e.AllowHost(a.Service, a.Env, a.Host); err != nil {
-		return err
-	}
-	if a.Mode != "none" {
-		if err := e.SetSecret(a.Service, a.Env, a.Secret, a.Value); err != nil {
-			return err
-		}
-		if err := e.SetAuth(a.Service, a.Mode, strings.TrimSpace(a.Key), a.Secret); err != nil {
-			return err
-		}
-	}
-	if a.Access != "" {
-		if err := e.SetAccess(a.Service, a.Env, acc); err != nil {
-			return err
-		}
-	}
-	e.needMu.Lock()
-	out := e.needs[:0]
-	for _, x := range e.needs {
-		if x.Kind == "api" && x.Service == a.ForService && x.Env == a.ForEnv {
-			if e.apiAnswers == nil {
-				e.apiAnswers = map[string][2]string{}
-			}
-			e.apiAnswers[needKey(x)] = [2]string{a.Service, a.Env}
-			continue
-		}
-		out = append(out, x)
-	}
-	e.needs = out
-	e.needMu.Unlock()
-	return nil
-}
-
 // takeAPIAnswer returns (once) where the user put the API an "api" need asked for.
 func (e *Engine) takeAPIAnswer(n Need) ([2]string, bool) {
 	e.needMu.Lock()
@@ -565,7 +521,7 @@ func (e *Engine) Canonical() []store.Activity {
 	seen := map[string]bool{}
 	var out []store.Activity
 	for _, a := range e.store.ListActivity(store.ActivityFilter{}) { // newest-first
-		if a.Code == "" || a.Method == "SSH" || seen[a.Code] { // SSH rows aren't HTTP requests
+		if a.Code == "" || connectorMethod(a.Method) || seen[a.Code] { // SSH/SQL rows aren't HTTP requests
 			continue
 		}
 		seen[a.Code] = true
@@ -707,10 +663,24 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 		return e.deny(r, fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)), nil, nil
 	}
 
+	// oauth2_cc and sigv4 are the human's to set up (AC-27a): an agent passing one
+	// could point a client secret at a token URL of its choosing.
+	for _, in := range r.Injections {
+		if userOnlyMode(in.Mode) {
+			return e.deny(r, fmt.Sprintf("%s auth is set up by the user in Teapot's window, not per call — call without injections and Teapot applies the service's auth", in.Mode)), nil, nil
+		}
+	}
+
 	// Auto-auth: if the agent didn't pass injections, apply the service's configured
 	// default auth. This is what lets the agent call without ever handling a secret.
 	if len(r.Injections) == 0 && svc != nil && svc.Auth != nil {
 		r.Injections = []store.Injection{*svc.Auth}
+	}
+
+	// Through a jump host Teapot reaches only the allowed hosts (decision 11).
+	via := env.API != nil && env.API.Via != nil
+	if via && len(env.Hosts) == 0 {
+		return e.deny(r, errViaNeedsHosts.Error()), nil, nil
 	}
 
 	// Exfil guard, scaled by access level: an "open" env trusts the agent to any host
@@ -734,8 +704,8 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 			[]Need{n}, nil
 	}
 
-	usesSecret := len(r.Injections) > 0 || (!r.IsAuth && svc != nil && svc.Flow != nil)
-	if (env.Access != policy.Open && env.Access != policy.Full) || usesSecret {
+	usesSecret := len(r.Injections) > 0 || (!r.IsAuth && svc != nil && svc.Flow != nil) || (env.API != nil && env.API.ClientCert)
+	if (env.Access != policy.Open && env.Access != policy.Full) || usesSecret || via {
 		if len(env.Hosts) == 0 {
 			var sent []string
 			for _, in := range r.Injections {
@@ -755,9 +725,28 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 		}
 	}
 
+	// oauth2_cc: the token URL's host must be allowed too (AC-29), before any
+	// request, so a client secret never goes to a host the user didn't allow.
+	oauth, useOAuth := findMode(r.Injections, "oauth2_cc")
+	if useOAuth {
+		if th, ok := guard.HostAllowed(oauth.TokenURL, env.Hosts); !ok || len(env.Hosts) == 0 {
+			hn := Need{Kind: "host", Service: r.Service, Env: r.Env, Host: th, Code: r.Code, Secrets: []string{oauth.Secret}}
+			if e.Declined(hn) {
+				return e.deny(r, declinedMsg("host "+th+" for "+r.Service+"/"+r.Env)), nil, nil
+			}
+			e.recordNeed(hn)
+			return &CallResult{Decision: "setup", Host: host,
+					Message: fmt.Sprintf("the token URL's host %q is not allowed for %s/%s — the user was asked to allow it in Teapot; retry after they do", th, r.Service, r.Env)},
+				[]Need{hn}, nil
+		}
+	}
+
 	// Policy gate. An "ask" call is held as a pending approval unless the human has
 	// already approved this exact call (code+env), which is consumed one-shot.
-	effect := policy.EffectForMethod(r.Method)
+	effect, refuse := httpEffect(r, env)
+	if refuse != "" {
+		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: refuse}, false), nil, nil
+	}
 	switch policy.Decide(env.Access, effect) {
 	case policy.Deny:
 		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the environment's access level forbids this call"}, false), nil, nil
@@ -793,20 +782,48 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 		usedFlow = true
 	}
 
+	// A jump host's login is checked like the SSH connector's (AC-23a): a missing
+	// one opens Teapot's window and the call waits for it.
+	if via {
+		chain, err := e.walkVia(store.ViaRef{Service: r.Service, Env: r.Env}, env.API.Via)
+		if err == nil {
+			if msg := hopsUnavailable(chain); msg != "" {
+				err = errors.New(msg)
+			}
+		}
+		if err != nil {
+			return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: err.Error()}, false), nil, nil
+		}
+		for _, h := range chain {
+			g := gateCall{Kind: "ssh", Service: h.ref.Service, Env: h.ref.Env, Code: r.Code, What: "call"}
+			if st := e.gateSecrets(ctx, g, func() []string { return e.sshMissing(h.ref.Service, h.ref.Env, nil) }); st != nil {
+				return e.logged(r, host, &CallResult{Decision: st.Decision, Host: host, Message: st.Message}, false), nil, nil
+			}
+		}
+	}
+
 	// Missing-secret check: record a need (so the UI can open) and return a clean
 	// deny with guidance, rather than erroring. The agent tells the human to add it.
+	var names []string
+	for _, in := range r.Injections {
+		names = append(names, requiredSecrets(in)...)
+	}
+	if env.API != nil && env.API.ClientCert {
+		names = append(names, HTTPClientCertName, HTTPClientKeyName)
+	}
 	var missing []string
 	var asked []Need
-	for _, in := range r.Injections {
-		if !e.vault.Has(r.Service, r.Env, in.Secret) || e.store.IsSecretDisabled(r.Service, r.Env, in.Secret) {
-			n := Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: in.Secret, Code: r.Code}
-			if e.Declined(n) {
-				return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: declinedMsg(in.Secret + " for " + r.Service + "/" + r.Env)}, false), nil, nil
-			}
-			missing = append(missing, in.Secret)
-			asked = append(asked, n)
-			e.recordNeed(n)
+	for _, name := range names {
+		if slices.Contains(missing, name) || (e.vault.Has(r.Service, r.Env, name) && !e.store.IsSecretDisabled(r.Service, r.Env, name)) {
+			continue
 		}
+		n := Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: name, Code: r.Code}
+		if e.Declined(n) {
+			return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: declinedMsg(name + " for " + r.Service + "/" + r.Env)}, false), nil, nil
+		}
+		missing = append(missing, name)
+		asked = append(asked, n)
+		e.recordNeed(n)
 	}
 	if len(missing) > 0 {
 		return &CallResult{Decision: "setup", Host: host,
@@ -814,22 +831,39 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 			asked, nil
 	}
 
+	if useOAuth {
+		if err := e.ensureClientToken(ctx, r.Service, r.Env, env, oauth); err != nil { // AC-28a: no need, no retry
+			return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: e.red.Mask("token request failed: " + err.Error())}, false), nil, nil
+		}
+	}
+
+	get := e.vaultGet(r.Service, r.Env)
+	rt, err := e.routeFor(r.Service, r.Env, env, r.URL, get)
+	if err != nil {
+		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: e.red.Mask(err.Error())}, false), nil, nil
+	}
+
 	// Build + inject + send. Factored into a closure so an auth-flow 401 can re-mint
 	// the token and retry once with the fresh value (inject re-reads the vault).
 	send := func() (*httpexec.Response, error) {
-		out := httpexec.Request{Method: r.Method, URL: r.URL, Body: r.Body, Headers: map[string]string{}}
+		out := httpexec.Request{Method: r.Method, URL: r.URL, Body: r.Body, Headers: map[string]string{}, TLS: rt.tls, Dial: rt.dial}
 		for k, v := range r.Headers {
 			out.Headers[k] = v
 		}
 		if err := e.inject(&out, r.Service, r.Env, r.Injections); err != nil {
 			return nil, err
 		}
+		if aws, ok := findMode(r.Injections, "sigv4"); ok {
+			if err := signAWS(&out, aws, get, e.now()); err != nil {
+				return nil, err
+			}
+		}
 		return e.exec.Do(ctx, out)
 	}
 
 	resp, err := send()
 	if err != nil {
-		return e.logged(r, host, &CallResult{Decision: "allow", Host: host, Message: "transport error: " + err.Error()}, false), nil, nil
+		return e.logged(r, host, &CallResult{Decision: "allow", Host: host, Message: e.transportMsg(err, rt)}, false), nil, nil
 	}
 
 	// A 401 on an auto-authenticated call means the cached token went stale. Drop it,
@@ -837,6 +871,16 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	if usedFlow && resp.Status == 401 {
 		e.invalidateToken(r.Service, r.Env)
 		if err := e.ensureToken(ctx, r.Service, r.Env, svc.Flow); err == nil {
+			if resp2, err2 := send(); err2 == nil {
+				resp = resp2
+			}
+		}
+	}
+
+	// AC-28: a 401 means the token went stale: fetch one new one and retry once.
+	if useOAuth && resp.Status == 401 {
+		e.invalidateClientToken(r.Service, r.Env)
+		if err := e.ensureClientToken(ctx, r.Service, r.Env, env, oauth); err == nil {
 			if resp2, err2 := send(); err2 == nil {
 				resp = resp2
 			}
@@ -890,6 +934,11 @@ func (e *Engine) ensureToken(ctx context.Context, service, env string, flow *sto
 	for k, v := range act.ReqHeaders {
 		out.Headers[k] = v
 	}
+	rt, err := e.routeFor(service, env, en, act.URL, e.vaultGet(service, env))
+	if err != nil {
+		return err
+	}
+	out.TLS, out.Dial = rt.tls, rt.dial
 	if err := e.inject(&out, service, env, act.Injections); err != nil {
 		return err
 	}
@@ -962,24 +1011,39 @@ func fieldOr(v, def string) string {
 }
 
 // inject resolves each secret by name for this service+env and places it.
-// sshOnly: SSH login credentials never leave through HTTP (a user approving "allow
-// this host" can't tell which secret would ride along).
-func sshOnly(name string) bool {
-	switch name {
-	case SSHKeyName, SSHKeyPassName, SSHPasswordName, SudoPasswordName:
-		return true
-	}
-	return false
-}
+// loginOnly: login credentials (SSH, database, WinRM) never leave through HTTP (a
+// user approving "allow this host" can't tell which secret would ride along).
+func loginOnly(name string) bool { return slices.Contains(reservedSecretNames, name) }
 
 func (e *Engine) inject(out *httpexec.Request, service, env string, injs []store.Injection) error {
+	return e.injectWith(out, injs, e.vaultGet(service, env), service+"/"+env)
+}
+
+// injectWith places each injection's secret, read through get: the vault, or a
+// setup form's values for Test connection. oauth2_cc sends the minted token;
+// sigv4 is signed last (signAWS), once everything else is in place.
+func (e *Engine) injectWith(out *httpexec.Request, injs []store.Injection, get func(string) (string, bool), where string) error {
 	for _, in := range injs {
-		if sshOnly(in.Secret) {
-			return fmt.Errorf("secret %q is an SSH login credential — it is only ever used to log in over SSH, never sent in an HTTP call", in.Secret)
+		switch strings.ToLower(in.Mode) {
+		case "sigv4":
+			continue
+		case "oauth2_cc":
+			tok, ok := get(oauthTokenName)
+			if !ok {
+				return errors.New("no OAuth2 token yet")
+			}
+			out.Headers["Authorization"] = "Bearer " + tok
+			continue
 		}
-		val, ok := e.vault.Get(service, env, in.Secret)
+		switch {
+		case in.Secret == SSHKeyName || in.Secret == SSHKeyPassName || in.Secret == SSHPasswordName || in.Secret == SudoPasswordName:
+			return fmt.Errorf("secret %q is an SSH login credential — it is only ever used to log in over SSH, never sent in an HTTP call", in.Secret)
+		case loginOnly(in.Secret):
+			return fmt.Errorf("secret %q is a login credential and is only sent by its own connector, never in an HTTP call", in.Secret)
+		}
+		val, ok := get(in.Secret)
 		if !ok {
-			return fmt.Errorf("secret %q is not set for %s/%s", in.Secret, service, env)
+			return fmt.Errorf("secret %q is not set for %s", in.Secret, where)
 		}
 		switch strings.ToLower(in.Mode) {
 		case "bearer":
@@ -1014,6 +1078,9 @@ func (e *Engine) inject(out *httpexec.Request, service, env string, injs []store
 			q.Set(in.Key, val)
 			u.RawQuery = q.Encode()
 			out.URL = u.String()
+			if esc := url.QueryEscape(val); esc != val {
+				e.red.Add(esc) // the URL carries the escaped form; a transport error quotes it
+			}
 		case "form":
 			// Append an x-www-form-urlencoded field from the vault — for OAuth2
 			// password/client-credentials grants and form logins, whose secrets live

@@ -32,6 +32,12 @@ const (
 	defaultSSHTimeout = 60 * time.Second
 )
 
+// reservedSecretNames are login credentials; capture may not write them and HTTP
+// calls may not send them (AC-16, AC-52).
+var reservedSecretNames = []string{SSHKeyName, SSHKeyPassName, SSHPasswordName, SudoPasswordName,
+	DBPasswordName, DBClientCertName, DBClientKeyName, WinRMPasswordName,
+	HTTPClientCertName, HTTPClientKeyName, AWSSecretKeyName}
+
 // secretRef matches {{secret.NAME}} (spaces inside the braces allowed).
 var secretRef = regexp.MustCompile(`\{\{\s*secret\.([A-Za-z0-9_.-]+)\s*\}\}`)
 
@@ -108,8 +114,19 @@ type SSHResult struct {
 }
 
 // SetSSH makes service/env an SSH target with a human-confirmed pinned host key,
-// keeping the env's other settings.
+// keeping the env's other settings (including its jump host).
 func (e *Engine) SetSSH(service, env, addr, user, hostKey string) error {
+	var via *store.ViaRef
+	if cur, ok := e.store.GetEnv(service, env); ok && cur.SSH != nil {
+		via = cur.SSH.Via
+	}
+	return e.setSSH(service, env, addr, user, hostKey, via)
+}
+
+// setSSH is SetSSH with the jump host chosen (nil = direct). Via is part of the
+// same store write as the host key: a waiting call resumes on that write, so it
+// must never see the target without its jump host.
+func (e *Engine) setSSH(service, env, addr, user, hostKey string, via *store.ViaRef) error {
 	if addr == "" || user == "" || hostKey == "" {
 		return errors.New("ssh target needs addr, user and host key")
 	}
@@ -128,7 +145,7 @@ func (e *Engine) SetSSH(service, env, addr, user, hostKey string) error {
 	if cur.SSH != nil {
 		ro, kf = cur.SSH.ReadOnly, cur.SSH.KeyFile
 	}
-	cur.SSH = &store.SSHEndpoint{Addr: addr, User: user, HostKey: hostKey, ReadOnly: ro, KeyFile: kf}
+	cur.SSH = &store.SSHEndpoint{Addr: addr, User: user, HostKey: hostKey, ReadOnly: ro, KeyFile: kf, Via: via}
 	return e.store.UpsertEnv(service, cur)
 }
 
@@ -178,10 +195,6 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			host = r.User + "@" + host
 		}
 		need := Need{Kind: "ssh", Service: r.Service, Env: r.Env, Host: host, Code: e.sshCode(r)}
-		if e.Declined(need) {
-			return e.sshLog(r, "", &SSHResult{Decision: "deny", Message: declinedMsg("server " + host)}), nil
-		}
-		e.recordNeed(need)
 		ready := func() bool {
 			nr, ok := e.sshReady(orig)
 			if ok {
@@ -189,15 +202,11 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			}
 			return ok
 		}
-		if !e.waitFor(ctx, func() bool { return e.Declined(need) || ready() }) {
-			return e.sshLog(r, "", &SSHResult{Decision: "setup",
-				Message: fmt.Sprintf("%s/%s is not set up yet. Teapot opened its window for the user to add this server (host, user, key or password). "+
-					"Tell the user, and call again with the same arguments once they've saved it.", r.Service, r.Env)}), nil
+		notReady := fmt.Sprintf("%s/%s is not set up yet. Teapot opened its window for the user to add this server (host, user, key or password). "+
+			"Tell the user, and call again with the same arguments once they've saved it.", r.Service, r.Env)
+		if s := e.gateSetup(ctx, need, "server "+host, ready, notReady); s != nil {
+			return e.sshLog(r, "", &SSHResult{Decision: s.Decision, Message: s.Message}), nil
 		}
-		if e.Declined(need) {
-			return e.sshLog(r, "", &SSHResult{Decision: "deny", Message: declinedMsg("server " + host)}), nil
-		}
-		e.DismissNeed(need) // answered (a timed-out one stays so the user can finish; Decline refuses it)
 		env, _ = e.store.GetEnv(r.Service, r.Env)
 	}
 	target := env.SSH.User + "@" + env.SSH.Addr
@@ -206,16 +215,36 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			Message: fmt.Sprintf("environment %s/%s is disabled — enable it in Teapot to use it", r.Service, r.Env)}), nil
 	}
 
-	// Policy. A command that carries a secret is never auto-run, at any access level:
-	// once a secret is on a remote shell, the remote can transform and print it
-	// (rev, od, sed, cut …) in ways redaction can't catch, so a human must see the
-	// command. A session/always grant keeps repeats of the same command quiet.
+	// Jump hosts (spec §2): the chain is checked before the waits below and again
+	// right before dialing, and each hop obeys its own env's availability. Only the
+	// target's access level decides approval.
+	chainFor := func() ([]viaHop, *SSHResult) {
+		chain, err := e.walkVia(store.ViaRef{Service: r.Service, Env: r.Env}, env.SSH.Via)
+		if err != nil {
+			return nil, e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
+				Message: err.Error() + " — ask the user to fix this server's \"Through\" setting in the Teapot window"})
+		}
+		if msg := hopsUnavailable(chain); msg != "" {
+			return nil, e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: msg})
+		}
+		return chain, nil
+	}
+	chain, refused := chainFor()
+	if refused != nil {
+		return refused, nil
+	}
+
+	// Policy, approval and secrets: the shared gate (gate.go). Sudo's password line
+	// is Teapot-placed (Refs only — sudo stays automatic at Full); secrets the agent
+	// put in stdin are AgentRefs (the remote can echo them back transformed, so a
+	// human must see the command, even at Full). Commands naming credential files
+	// ask below Full: masking can't catch a key read in any form but plain PEM.
 	sudoLine := ""
 	if r.Sudo { // password line first; -k makes sudo always read it (no cached timestamp)
 		sudoLine = "{{secret." + e.sudoSecretName(r.Service, r.Env) + "}}\n"
 	}
 	refs := refNames(sudoLine)
-	var stdinRefs []string // secrets the AGENT placed: the remote can echo them back transformed
+	var stdinRefs []string
 	if !r.rawStdin {
 		stdinRefs = refNames(r.Stdin)
 		refs = append(refs, stdinRefs...)
@@ -224,83 +253,42 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 	if r.effect != nil {
 		effect = *r.effect
 	}
-	decision := policy.Decide(env.Access, effect)
-	// A command that names credential files (keys, shadow, .env, cloud creds) also
-	// asks: masking can't catch a key read in any form but plain PEM.
-	credRead := policy.TouchesCredentials(r.Command)
-	if (len(refs) > 0 || r.alwaysAsk || credRead) && decision == policy.Allow && env.Access != policy.Full {
-		decision = policy.AskHuman
+	g := gateCall{
+		Kind: "ssh", Service: r.Service, Env: r.Env, Code: e.sshCode(r), Target: target, What: "command",
+		Access: env.Access, Effect: effect, Refs: refs, AgentRefs: stdinRefs,
+		TouchesCreds: policy.TouchesCredentials(r.Command), AlwaysAsk: r.alwaysAsk, ForceAsk: r.forceAsk,
 	}
-	// Even at Full: a secret the agent put in stdin, or overwriting a local file,
-	// always needs a human. Full skips approval for commands, never for these.
-	// (Sudo alone stays automatic at Full — Teapot feeds the password to sudo itself.)
-	if (len(stdinRefs) > 0 || r.forceAsk) && decision == policy.Allow {
-		decision = policy.AskHuman
+	stop := func(s *gateStop) *SSHResult {
+		return e.sshLog(r, target, &SSHResult{Decision: s.Decision, Target: target, PendingID: s.PendingID, Message: s.Message})
 	}
-	switch decision {
-	case policy.Deny:
-		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: "the environment's access level forbids this command"}), nil
-	case policy.AskHuman:
-		code := e.sshCode(r)
-		if !e.consumeApproval(r.Service, r.Env, code) {
-			cr := CallRequest{Code: code, Service: r.Service, Env: r.Env, Method: "SSH", URL: "ssh://" + target}
-			pid := e.recordPending(cr, target, code) // the code IS the exact command
-			approved, denied := e.waitApproval(ctx, r.Service, r.Env, code, pid)
-			if denied {
-				return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: "the user denied this command"}), nil
-			}
-			if !approved {
-				return e.sshLog(r, target, &SSHResult{Decision: "ask", Target: target, PendingID: pid,
-					Message: "the user didn't approve this command in time — tell them; retry the same command to ask again"}), nil
-			}
+	if s := e.gateApprove(ctx, g); s != nil {
+		return stop(s), nil
+	}
+	if s := e.gateSecrets(ctx, g, func() []string { return e.sshMissing(r.Service, r.Env, refs) }); s != nil {
+		return stop(s), nil
+	}
+	for _, h := range chain { // a hop's missing login opens a need for THAT hop (AC-23a)
+		hg := gateCall{Kind: "ssh", Service: h.ref.Service, Env: h.ref.Env, Code: g.Code,
+			Target: h.env.SSH.User + "@" + h.env.SSH.Addr, What: g.What}
+		if s := e.gateSecrets(ctx, hg, func() []string { return e.sshMissing(h.ref.Service, h.ref.Env, nil) }); s != nil {
+			return stop(s), nil
 		}
 	}
-
-	// Credentials and stdin secrets. Missing ones open the Teapot window and wait.
-	missing := e.sshMissing(r.Service, r.Env, refs)
-	if len(missing) > 0 {
-		var asked []Need
-		for _, m := range missing {
-			asked = append(asked, Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: m, Code: e.sshCode(r)})
-		}
-		anyDeclined := func() string {
-			for _, n := range asked {
-				if e.Declined(n) {
-					return n.Secret
-				}
-			}
-			return ""
-		}
-		if d := anyDeclined(); d != "" {
-			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: declinedMsg(d + " for " + r.Service + "/" + r.Env)}), nil
-		}
-		for _, n := range asked {
-			e.recordNeed(n)
-		}
-		ok := e.waitFor(ctx, func() bool { return anyDeclined() != "" || len(e.sshMissing(r.Service, r.Env, refs)) == 0 })
-		if d := anyDeclined(); d != "" {
-			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: declinedMsg(d + " for " + r.Service + "/" + r.Env)}), nil
-		}
-		if !ok {
-			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
-				Message: fmt.Sprintf("secret(s) %v not set for %s/%s — the user was asked to enter them in Teapot; retry after they do", missing, r.Service, r.Env)}), nil
-		}
+	auth, err := e.sshAuth(r.Service, r.Env, env)
+	if err != nil {
+		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
+			Message: err.Error() + " — ask the user to pick another key in the Teapot window"}), nil
 	}
-	auth := sshexec.Auth{}
-	if env.SSH.KeyFile != "" { // a key the user picked from ~/.ssh, read per call
-		b, err := e.readKeyFile(env.SSH.KeyFile)
-		if err != nil {
-			return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
-				Message: err.Error() + " — ask the user to pick another key in the Teapot window"}), nil
-		}
-		auth.Key = b
-	} else if k, ok := e.secret(r.Service, r.Env, SSHKeyName); ok {
-		auth.Key = []byte(k)
+	// The waits above can last Config.Wait: a hop may have been locked, disabled or
+	// re-pinned meanwhile, so dial with a freshly checked chain.
+	if chain, refused = chainFor(); refused != nil {
+		return refused, nil
 	}
-	if auth.Key != nil {
-		auth.KeyPassphrase, _ = e.secret(r.Service, r.Env, SSHKeyPassName)
+	dialer, err := e.dialerFor(env.SSH.Addr, "22", chain)
+	if err != nil {
+		return e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
+			Message: err.Error() + " — ask the user to pick another key in the Teapot window"}), nil
 	}
-	auth.Password, _ = e.secret(r.Service, r.Env, SSHPasswordName)
 	resolve := func(t string) string {
 		return secretRef.ReplaceAllStringFunc(t, func(m string) string {
 			v, _ := e.secret(r.Service, r.Env, secretRef.FindStringSubmatch(m)[1])
@@ -320,9 +308,18 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 	if r.Sudo {
 		command = "sudo -k -S -p '' -- sh -c " + shQuote(command)
 	}
-	out, err := sshexec.Exec(ctx, sshexec.Target{Addr: env.SSH.Addr, User: env.SSH.User, HostKey: env.SSH.HostKey},
+	out, err := sshexec.Exec(ctx, sshexec.Target{Addr: env.SSH.Addr, User: env.SSH.User, HostKey: env.SSH.HostKey, Dial: dialer.DialContext},
 		auth, sshexec.Request{Command: command, Stdin: stdin, Timeout: r.Timeout, StdinReader: r.stdinFrom, StdoutWriter: r.stdoutTo})
 	if err != nil {
+		var he *hopError
+		if errors.As(err, &he) { // spec "Dependency down": connection failed, no retry
+			msg := "connection failed: " + e.red.Mask(he.Error())
+			if strings.Contains(he.Error(), "host key mismatch") {
+				msg += " — the jump host's host key CHANGED (possible man-in-the-middle). Do not retry; tell the user to verify " +
+					he.hop + " and set it up again in the Teapot window."
+			}
+			return e.sshLog(r, target, &SSHResult{Decision: "allow", Target: target, Message: msg}), nil
+		}
 		msg := "ssh error: " + e.red.Mask(err.Error())
 		if strings.Contains(err.Error(), "host key mismatch") {
 			msg += " — the server's host key CHANGED (possible man-in-the-middle). Do not retry; tell the user to verify the server and set it up again in the Teapot window (call ssh_setup)."
@@ -330,38 +327,20 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 		return e.sshLog(r, target, &SSHResult{Decision: "allow", Target: target, Message: msg}), nil
 	}
 
-	// Capture BEFORE masking: stored values register with the redactor, so the
-	// output below comes back with them masked.
+	// Capture before masking, then mask: the shared gate (gate.go).
 	exit := out.ExitCode
 	res := &SSHResult{Decision: "allow", Target: target, ExitCode: &exit, Truncated: out.Truncated, Untrusted: true}
-	for _, c := range caps {
-		m := c.re.FindStringSubmatch(string(out.Stdout))
-		if m == nil {
-			continue
-		}
-		val := m[0]
-		if len(m) > 1 {
-			val = m[1]
-		}
-		if err := e.storeCaptured(r.Service, r.Env, c.name, val); err != nil {
-			res.Message = joinMsg(res.Message, err.Error())
-			continue
-		}
-		res.Captured = append(res.Captured, c.name)
+	o := e.gateOutput(r.Service, r.Env, caps, out.Stdout, out.Stderr)
+	for _, m := range o.Errs {
+		res.Message = joinMsg(res.Message, m)
 	}
-	for _, blob := range [][]byte{out.Stdout, out.Stderr} {
-		for _, pk := range privateKeyPEM.FindAllString(string(blob), -1) {
-			if name, err := e.storeAuto(r.Service, r.Env, pk); err == nil {
-				res.Captured = append(res.Captured, name)
-			}
-		}
-	}
-	stdout := e.red.Mask(string(out.Stdout))
+	res.Captured = o.Captured
+	stdout := o.Stdout
 	if r.binaryOut && !utf8.ValidString(stdout) {
 		stdout, res.Encoding = base64.StdEncoding.EncodeToString([]byte(stdout)), "base64"
 	}
 	res.Stdout, res.StdoutHandle = e.page(stdout)
-	res.Stderr, res.StderrHandle = e.page(e.red.Mask(string(out.Stderr)))
+	res.Stderr, res.StderrHandle = e.page(o.Stderr)
 	if res.StdoutHandle != "" || res.StderrHandle != "" {
 		res.Message = joinMsg(res.Message, "output is longer than shown — read the rest with result_read")
 	}
@@ -563,8 +542,11 @@ func compileCaptures(cs []Capture) ([]compiledCapture, error) {
 		if strings.TrimSpace(c.Name) == "" {
 			return nil, errors.New("capture needs a name")
 		}
-		if c.Name == SSHKeyName || c.Name == SSHKeyPassName || c.Name == SSHPasswordName || c.Name == SudoPasswordName {
+		switch {
+		case c.Name == SSHKeyName || c.Name == SSHKeyPassName || c.Name == SSHPasswordName || c.Name == SudoPasswordName:
 			return nil, fmt.Errorf("capture name %s is reserved for the SSH credential", c.Name)
+		case slices.Contains(reservedSecretNames, c.Name):
+			return nil, fmt.Errorf("capture name %s is reserved for a login credential", c.Name)
 		}
 		expr, ok := strings.CutPrefix(c.From, "regex:")
 		if !ok {
@@ -704,6 +686,7 @@ type SSHSetup struct {
 	KeyFile                           string // a private key in ~/.ssh, used in place (see LocalKeys)
 	Environment                       string // global environment this server belongs to (optional)
 	SudoPassword                      string // optional
+	ViaService, ViaEnv                string // jump host (a set-up SSH env); both empty = direct
 }
 
 // SetupSSH saves a whole SSH target in one step: pinned host key, user, access
@@ -749,6 +732,13 @@ func (e *Engine) SetupSSH(s SSHSetup) error {
 			return fmt.Errorf("private key: %w", err)
 		}
 	}
+	var via *store.ViaRef
+	if s.ViaService != "" || s.ViaEnv != "" {
+		via = &store.ViaRef{Service: s.ViaService, Env: s.ViaEnv}
+		if err := e.checkVia(s.Service, s.Env, via); err != nil {
+			return err
+		}
+	}
 	// An SSH server is its users (roles): don't seed it with the API environments.
 	if _, ok := e.store.GetService(s.Service); !ok {
 		if _, err := e.store.UpsertService(s.Service); err != nil {
@@ -788,7 +778,7 @@ func (e *Engine) SetupSSH(s SSHSetup) error {
 	if s.KeyFile != "" && s.KeyPassphrase == "" {
 		_ = e.vault.Delete(s.Service, s.Env, SSHKeyPassName) // don't pair a new key with an old passphrase
 	}
-	if err := e.SetSSH(s.Service, s.Env, s.Addr, s.User, s.HostKey); err != nil {
+	if err := e.setSSH(s.Service, s.Env, s.Addr, s.User, s.HostKey, via); err != nil {
 		return err
 	}
 	// The key choice rides on the target: a picked file wins; pasting a key or
@@ -812,6 +802,9 @@ func (e *Engine) DeleteSSHUser(service, env string) error {
 	en, ok := e.store.GetEnv(service, env)
 	if !ok || en.SSH == nil {
 		return fmt.Errorf("%s has no SSH user %q", service, env)
+	}
+	if users := e.viaUsers(service, env); len(users) > 0 {
+		return fmt.Errorf("%s/%s is the jump host for %s — change those first", service, env, strings.Join(users, ", "))
 	}
 	for _, n := range e.vault.Names(service, env) {
 		_ = e.vault.Delete(service, env, n)
@@ -916,7 +909,7 @@ func (e *Engine) renameEnv(old, new string) error {
 			}
 		}
 		en, ok := s.Envs[old]
-		if !ok || en.SSH != nil { // SSH envs are users, not global environments
+		if !ok || en.HasEndpoint() { // login envs (SSH, database, Windows) are users, not global environments
 			continue
 		}
 		if _, clash := s.Envs[new]; clash {
@@ -954,15 +947,16 @@ func mapValues(m map[string]string) []string {
 	return out
 }
 
-// PinnedMatches reports whether service already pins hostKey for addr (an edit
-// that doesn't change the server needn't reach it again).
-func (e *Engine) PinnedMatches(service, addr, hostKey string) bool {
+// PinnedMatches reports whether service already pins hostKey for addr reached
+// through via (an edit that changes neither the server nor its route needn't
+// reach it again).
+func (e *Engine) PinnedMatches(service, addr, hostKey string, via *store.ViaRef) bool {
 	s, ok := e.store.GetService(service)
 	if !ok || hostKey == "" {
 		return false
 	}
 	for _, en := range s.Envs {
-		if en.SSH != nil && en.SSH.Addr == addr && en.SSH.HostKey == hostKey {
+		if en.SSH != nil && en.SSH.Addr == addr && en.SSH.HostKey == hostKey && sameVia(en.SSH.Via, via) {
 			return true
 		}
 	}

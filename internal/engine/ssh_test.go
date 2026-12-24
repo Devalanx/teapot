@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +31,22 @@ func sshEngine(t *testing.T, access policy.Access) (*Engine, *sshtest.Server) {
 		t.Fatal(err)
 	}
 	return e, srv
+}
+
+// AC-4: a disabled environment refuses every call and runs nothing.
+func TestSSHDisabledEnvRefused(t *testing.T) {
+	e, _ := sshEngine(t, policy.Full)
+	e.SetSecret("web", "prod", SSHPasswordName, "hunter2pw")
+	if err := e.SetEnvEnabled("web", "prod", false); err != nil {
+		t.Fatal(err)
+	}
+	res, err := e.SSHExec(context.Background(), SSHRequest{Service: "web", Env: "prod", Command: "uptime"})
+	if err != nil || res.Decision != "deny" || !strings.Contains(res.Message, "is disabled") || res.ExitCode != nil || res.Stdout != "" {
+		t.Fatalf("disabled env must refuse: %v %+v", err, res)
+	}
+	if a := e.Activity(store.ActivityFilter{Service: "web"}); len(a) != 1 || a[0].Decision != "deny" {
+		t.Fatalf("the refusal must be logged once: %+v", a)
+	}
 }
 
 func TestSSHRunsAndMasksStdinSecret(t *testing.T) {
@@ -500,7 +518,8 @@ func TestSSHCopy(t *testing.T) {
 	res, err = e.SSHCopy(ctx, d)
 	got, _ := os.ReadFile(dst)
 	st, _ := os.Stat(dst)
-	if err != nil || string(got) != "ran: cat -- '/etc/x'\n" || st.Mode().Perm() != 0o600 || res.Stdout != "" {
+	wantPerm := st != nil && (runtime.GOOS == "windows" || st.Mode().Perm() == 0o600) // Windows has no Unix modes
+	if err != nil || string(got) != "ran: cat -- '/etc/x'\n" || !wantPerm || res.Stdout != "" {
 		t.Fatalf("download: %v %+v %q %v", err, res, got, st.Mode())
 	}
 	// refuses to clobber without overwrite; relative local path refused
@@ -536,7 +555,7 @@ func TestSSHKeyFileFromSSHDir(t *testing.T) {
 	if len(keys) != 1 || keys[0].Name != "id_ed25519" || keys[0].Fingerprint != ssh.FingerprintSHA256(pub) || keys[0].Comment != "me@laptop" || keys[0].Encrypted {
 		t.Fatalf("keys: %+v", keys)
 	}
-	if h := e.ConfigHint("10.1.2.3"); h.User != "deploy" || h.Port != "2200" || !strings.HasSuffix(h.KeyPath, "/.ssh/id_ed25519") {
+	if h := e.ConfigHint("10.1.2.3"); h.User != "deploy" || h.Port != "2200" || !strings.HasSuffix(h.KeyPath, filepath.FromSlash("/.ssh/id_ed25519")) {
 		t.Fatalf("hint by HostName: %+v", h)
 	}
 	if h := e.ConfigHint("web1"); h.User != "deploy" {
@@ -811,7 +830,7 @@ func TestGlobalEnvsAndSSHUserManagement(t *testing.T) {
 	if v, _ := e.vault.Get("web", "deploy", SSHPasswordName); v != "pw" {
 		t.Fatal("edit must keep the saved password")
 	}
-	if !e.PinnedMatches("web", srv.Addr, srv.HostKey) || e.PinnedMatches("web", srv.Addr, "other") {
+	if !e.PinnedMatches("web", srv.Addr, srv.HostKey, nil) || e.PinnedMatches("web", srv.Addr, "other", nil) {
 		t.Fatal("pinned match")
 	}
 	if err := e.DeleteSSHUser("web", "deploy"); err != nil {

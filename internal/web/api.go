@@ -28,9 +28,14 @@ type svcDTO struct {
 	Envs        []envDTO `json:"envs"`
 }
 type authDTO struct {
-	Mode   string `json:"mode"`
-	Key    string `json:"key,omitempty"`
-	Secret string `json:"secret"`
+	Mode       string `json:"mode"`
+	Key        string `json:"key,omitempty"`
+	Secret     string `json:"secret"`
+	TokenURL   string `json:"token_url,omitempty"`
+	Scope      string `json:"scope,omitempty"`
+	ClientAuth string `json:"client_auth,omitempty"`
+	Region     string `json:"region,omitempty"`
+	AWSService string `json:"aws_service,omitempty"`
 }
 type envDTO struct {
 	Name     string              `json:"name"`
@@ -38,9 +43,49 @@ type envDTO struct {
 	Hosts    []string            `json:"hosts"`
 	Disabled bool                `json:"disabled"`
 	SSH      string              `json:"ssh,omitempty"`   // user@host:port for an SSH target
+	Via      string              `json:"via,omitempty"`   // jump host "service/env"
 	Login    *engine.SSHUserInfo `json:"login,omitempty"` // SSH login details (no secret values)
+	DB       *dbDTO              `json:"db,omitempty"`    // database login (no secret values)
+	WinRM    *winrmDTO           `json:"winrm,omitempty"` // Windows login (no secret values)
+	API      *apiDTO             `json:"api,omitempty"`   // API env's HTTP settings (no secret values)
 	Secrets  []secretDTO         `json:"secrets"`
 }
+
+// dbDTO is a database login for the console. The certificate pin and CA are
+// public; passwords and client keys never leave the vault.
+type dbDTO struct {
+	Engine   string   `json:"engine"`
+	Addr     string   `json:"addr"`
+	Database string   `json:"database,omitempty"`
+	User     string   `json:"user"`
+	Login    string   `json:"login,omitempty"`
+	TLS      string   `json:"tls"`
+	CertPin  string   `json:"cert_pin,omitempty"`
+	CA       string   `json:"ca,omitempty"`
+	ReadOnly []string `json:"read_only,omitempty"`
+}
+
+// winrmDTO is a Windows login for the console. The certificate pin is public;
+// the password never leaves the vault.
+type winrmDTO struct {
+	Addr     string   `json:"addr"`
+	User     string   `json:"user"`
+	Login    string   `json:"login,omitempty"`
+	HTTP     bool     `json:"http,omitempty"`
+	CertPin  string   `json:"cert_pin,omitempty"`
+	ReadOnly []string `json:"read_only,omitempty"`
+}
+
+// apiDTO is an API env's HTTP settings for the console. Pins and the CA are
+// public; the client key and every token stay in the vault.
+type apiDTO struct {
+	CA           string            `json:"ca,omitempty"`
+	Pins         map[string]string `json:"pins,omitempty"`
+	ClientCert   bool              `json:"client_cert,omitempty"`
+	ReadPaths    []string          `json:"read_paths,omitempty"`
+	GraphQLPaths []string          `json:"graphql_paths,omitempty"`
+}
+
 type secretDTO struct {
 	Name     string `json:"name"`
 	Disabled bool   `json:"disabled"`
@@ -48,14 +93,19 @@ type secretDTO struct {
 
 // engineNeed mirrors engine.Need for JSON (kept local to avoid leaking the type).
 type engineNeed struct {
-	Kind    string            `json:"kind"`
-	Service string            `json:"service"`
-	Env     string            `json:"env"`
-	Secret  string            `json:"secret,omitempty"`
-	Host    string            `json:"host,omitempty"`
-	Code    string            `json:"code,omitempty"`
-	Secrets []string          `json:"secrets,omitempty"`
-	Auth    *engine.AuthGuess `json:"auth,omitempty"`
+	Kind    string   `json:"kind"`
+	Service string   `json:"service"`
+	Env     string   `json:"env"`
+	Secret  string   `json:"secret,omitempty"`
+	Host    string   `json:"host,omitempty"`
+	Code    string   `json:"code,omitempty"`
+	Secrets []string `json:"secrets,omitempty"`
+	// Prefill for the SQL setup form (AC-58).
+	Engine   string `json:"engine,omitempty"`
+	Database string `json:"database,omitempty"`
+	User     string `json:"user,omitempty"`
+	// Auth: for an "api" need, the method the setup form preselects.
+	Auth *engine.AuthGuess `json:"auth,omitempty"`
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +115,9 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 		sd.Kind, sd.Detail, sd.AlsoAPI = s.eng.ServiceKind(svc)
 		sd.Environment = svc.Environment
 		if svc.Auth != nil {
-			sd.Auth = &authDTO{Mode: svc.Auth.Mode, Key: svc.Auth.Key, Secret: svc.Auth.Secret}
+			a := svc.Auth
+			sd.Auth = &authDTO{Mode: a.Mode, Key: a.Key, Secret: a.Secret, TokenURL: a.TokenURL, Scope: a.Scope,
+				ClientAuth: a.ClientAuth, Region: a.Region, AWSService: a.AWSService}
 		}
 		for _, name := range store.EnvNames(svc) {
 			ev, ok := svc.Envs[name]
@@ -83,8 +135,30 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			ed := envDTO{Name: name, Access: ev.Access.String(), Hosts: hosts, Disabled: ev.Disabled, Secrets: secrets}
 			if ev.SSH != nil {
 				ed.SSH = ev.SSH.User + "@" + ev.SSH.Addr
+				if ev.SSH.Via != nil {
+					ed.Via = ev.SSH.Via.String()
+				}
 				if u, ok := s.eng.SSHUser(svc.Name, name); ok {
 					ed.Login = &u
+				}
+			}
+			if db := ev.DB; db != nil {
+				ed.DB = &dbDTO{Engine: db.Engine, Addr: db.Addr, Database: db.Database, User: db.User, Login: db.Login,
+					TLS: db.TLS, CertPin: db.CertPin, CA: db.CA, ReadOnly: db.ReadOnly}
+				if db.Via != nil {
+					ed.Via = db.Via.String()
+				}
+			}
+			if wr := ev.WinRM; wr != nil {
+				ed.WinRM = &winrmDTO{Addr: wr.Addr, User: wr.User, Login: wr.Login, HTTP: wr.HTTP, CertPin: wr.CertPin, ReadOnly: wr.ReadOnly}
+				if wr.Via != nil {
+					ed.Via = wr.Via.String()
+				}
+			}
+			if a := ev.API; a != nil {
+				ed.API = &apiDTO{CA: a.CA, Pins: a.Pins, ClientCert: a.ClientCert, ReadPaths: a.ReadPaths, GraphQLPaths: a.GraphQLPaths}
+				if a.Via != nil {
+					ed.Via = a.Via.String()
 				}
 			}
 			sd.Envs = append(sd.Envs, ed)
@@ -263,18 +337,6 @@ func (s *Server) handleAllow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.eng.ClearNeeds()
-	ok(w)
-}
-
-func (s *Server) handleAPISetup(w http.ResponseWriter, r *http.Request) {
-	var b engine.APISetup
-	if !decode(w, r, &b) {
-		return
-	}
-	if err := s.eng.SetupAPI(b); err != nil {
-		httpErr(w, err)
-		return
-	}
 	ok(w)
 }
 
