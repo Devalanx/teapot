@@ -761,6 +761,22 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 		}
 	}
 
+	// oauth2_cc: the token URL's host must be allowed too (AC-29), before any
+	// request, so a client secret never goes to a host the user didn't allow.
+	oauth, useOAuth := findMode(r.Injections, "oauth2_cc")
+	if useOAuth {
+		if th, ok := guard.HostAllowed(oauth.TokenURL, env.Hosts); !ok || len(env.Hosts) == 0 {
+			hn := Need{Kind: "host", Service: r.Service, Env: r.Env, Host: th, Code: r.Code, Secrets: []string{oauth.Secret}}
+			if e.Declined(hn) {
+				return e.deny(r, declinedMsg("host "+th+" for "+r.Service+"/"+r.Env)), nil, nil
+			}
+			e.recordNeed(hn)
+			return &CallResult{Decision: "setup", Host: host,
+					Message: fmt.Sprintf("the token URL's host %q is not allowed for %s/%s — the user was asked to allow it in Teapot; retry after they do", th, r.Service, r.Env)},
+				[]Need{hn}, nil
+		}
+	}
+
 	// Policy gate. An "ask" call is held as a pending approval unless the human has
 	// already approved this exact call (code+env), which is consumed one-shot.
 	effect, refuse := httpEffect(r, env)
@@ -851,6 +867,12 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 			asked, nil
 	}
 
+	if useOAuth {
+		if err := e.ensureClientToken(ctx, r.Service, r.Env, env, oauth); err != nil { // AC-28a: no need, no retry
+			return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: e.red.Mask("token request failed: " + err.Error())}, false), nil, nil
+		}
+	}
+
 	get := e.vaultGet(r.Service, r.Env)
 	rt, err := e.routeFor(r.Service, r.Env, env, r.URL, get)
 	if err != nil {
@@ -880,6 +902,16 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	if usedFlow && resp.Status == 401 {
 		e.invalidateToken(r.Service, r.Env)
 		if err := e.ensureToken(ctx, r.Service, r.Env, svc.Flow); err == nil {
+			if resp2, err2 := send(); err2 == nil {
+				resp = resp2
+			}
+		}
+	}
+
+	// AC-28: a 401 means the token went stale: fetch one new one and retry once.
+	if useOAuth && resp.Status == 401 {
+		e.invalidateClientToken(r.Service, r.Env)
+		if err := e.ensureClientToken(ctx, r.Service, r.Env, env, oauth); err == nil {
 			if resp2, err2 := send(); err2 == nil {
 				resp = resp2
 			}
@@ -1015,16 +1047,34 @@ func fieldOr(v, def string) string {
 func loginOnly(name string) bool { return slices.Contains(reservedSecretNames, name) }
 
 func (e *Engine) inject(out *httpexec.Request, service, env string, injs []store.Injection) error {
+	return e.injectWith(out, injs, e.vaultGet(service, env), service+"/"+env)
+}
+
+// injectWith places each injection's secret, read through get: the vault, or a
+// setup form's values for Test connection. oauth2_cc sends the minted token;
+// sigv4 is signed last (signAWS), once everything else is in place.
+func (e *Engine) injectWith(out *httpexec.Request, injs []store.Injection, get func(string) (string, bool), where string) error {
 	for _, in := range injs {
+		switch strings.ToLower(in.Mode) {
+		case "sigv4":
+			continue
+		case "oauth2_cc":
+			tok, ok := get(oauthTokenName)
+			if !ok {
+				return errors.New("no OAuth2 token yet")
+			}
+			out.Headers["Authorization"] = "Bearer " + tok
+			continue
+		}
 		switch {
 		case in.Secret == SSHKeyName || in.Secret == SSHKeyPassName || in.Secret == SSHPasswordName || in.Secret == SudoPasswordName:
 			return fmt.Errorf("secret %q is an SSH login credential — it is only ever used to log in over SSH, never sent in an HTTP call", in.Secret)
 		case loginOnly(in.Secret):
 			return fmt.Errorf("secret %q is a login credential and is only sent by its own connector, never in an HTTP call", in.Secret)
 		}
-		val, ok := e.vault.Get(service, env, in.Secret)
+		val, ok := get(in.Secret)
 		if !ok {
-			return fmt.Errorf("secret %q is not set for %s/%s", in.Secret, service, env)
+			return fmt.Errorf("secret %q is not set for %s", in.Secret, where)
 		}
 		switch strings.ToLower(in.Mode) {
 		case "bearer":

@@ -1,6 +1,9 @@
 package engine
 
 import (
+	"time"
+	"encoding/base64"
+	"context"
 	"github.com/elitesoft/teapot/internal/policy"
 	"crypto/tls"
 	"errors"
@@ -179,4 +182,93 @@ func httpEffect(r CallRequest, en store.Env) (eff policy.Effect, refuse string) 
 		return policy.Read, ""
 	}
 	return policy.EffectForMethod(m), ""
+}
+
+// findMode is the first injection of mode.
+func findMode(injs []store.Injection, mode string) (store.Injection, bool) {
+	for _, in := range injs {
+		if strings.EqualFold(in.Mode, mode) {
+			return in, true
+		}
+	}
+	return store.Injection{}, false
+}
+
+// oauthKey is the authExp key of service/env's client-credentials token. It
+// starts with the service, so DeleteService clears it.
+func oauthKey(service, env string) string { return service + "\x00" + env + "\x00oauth2" }
+
+// ensureClientToken makes sure a live client-credentials token is in the vault,
+// fetching one when there is none or it expired. Single-flight via authMu (AC-30).
+func (e *Engine) ensureClientToken(ctx context.Context, service, env string, en store.Env, in store.Injection) error {
+	e.authMu.Lock()
+	defer e.authMu.Unlock()
+	key := oauthKey(service, env)
+	if exp, ok := e.authExp[key]; ok && e.now().Before(exp) && e.vault.Has(service, env, oauthTokenName) {
+		return nil
+	}
+	tok, exp, err := e.fetchClientToken(ctx, service, env, en, in, e.vaultGet(service, env))
+	if err != nil {
+		return err
+	}
+	if err := e.vault.Set(service, env, oauthTokenName, tok); err != nil {
+		return err
+	}
+	e.authExp[key] = exp
+	return nil
+}
+
+func (e *Engine) invalidateClientToken(service, env string) {
+	e.authMu.Lock()
+	delete(e.authExp, oauthKey(service, env))
+	e.authMu.Unlock()
+	_ = e.vault.Delete(service, env, oauthTokenName)
+}
+
+// fetchClientToken does one client-credentials token request (RFC 6749 §4.4).
+// The allowlist is checked here, at every fetch: a host the human removed never
+// receives the client secret again. Errors never quote the secret or the body.
+func (e *Engine) fetchClientToken(ctx context.Context, service, env string, en store.Env, in store.Injection, get func(string) (string, bool)) (string, time.Time, error) {
+	if loginOnly(in.Secret) {
+		return "", time.Time{}, fmt.Errorf("%s is a login credential and is never sent to a token endpoint", in.Secret)
+	}
+	if th, ok := guard.HostAllowed(in.TokenURL, en.Hosts); !ok || len(en.Hosts) == 0 {
+		return "", time.Time{}, fmt.Errorf("the token URL's host %q is not allowed for %s/%s", th, service, env)
+	}
+	secret, ok := get(in.Secret)
+	if !ok {
+		return "", time.Time{}, fmt.Errorf("%s is not set", in.Secret)
+	}
+	form := url.Values{"grant_type": {"client_credentials"}}
+	if in.Scope != "" {
+		form.Set("scope", in.Scope)
+	}
+	req := httpexec.Request{Method: "POST", URL: in.TokenURL,
+		Headers: map[string]string{"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}}
+	if in.ClientAuth == "basic" { // RFC 6749 §2.3.1: each part form-encoded first
+		blob := base64.StdEncoding.EncodeToString([]byte(url.QueryEscape(in.Key) + ":" + url.QueryEscape(secret)))
+		e.red.Add(blob)
+		req.Headers["Authorization"] = "Basic " + blob
+	} else {
+		form.Set("client_id", in.Key)
+		form.Set("client_secret", secret)
+	}
+	req.Body = form.Encode()
+	rt, err := e.routeFor(service, env, en, in.TokenURL, get)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	req.TLS, req.Dial = rt.tls, rt.dial
+	resp, err := e.exec.Do(ctx, req)
+	if err != nil {
+		return "", time.Time{}, errors.New(e.transportMsg(err, rt))
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return "", time.Time{}, fmt.Errorf("the token endpoint answered HTTP %d", resp.Status)
+	}
+	tok, exp := harvestToken(resp.Body, "", "", e.now())
+	if tok == "" {
+		return "", time.Time{}, errors.New("no access_token in the token endpoint's answer")
+	}
+	return tok, exp, nil
 }

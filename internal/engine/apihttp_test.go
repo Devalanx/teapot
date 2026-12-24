@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"sync"
+	"fmt"
 	"encoding/hex"
 	"crypto/sha256"
 	"net/url"
@@ -378,4 +380,176 @@ func plainCodeV1(r CallRequest) string {
 		w(in.Secret)
 	}
 	return r.Code + "\x00req:" + hex.EncodeToString(h.Sum(nil)[:16])
+}
+
+// oauthAPI is a token endpoint (/token) and an API (anything else) on one server.
+type oauthAPI struct {
+	*httptest.Server
+	tokens, calls atomic.Int32
+	fail          bool        // the token endpoint answers 500
+	stale         atomic.Bool // the API answers 401 to the first token
+	mu            sync.Mutex
+	form          url.Values
+	user, pass    string
+}
+
+func newOAuthAPI(t *testing.T) *oauthAPI {
+	o := &oauthAPI{}
+	o.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			n := o.tokens.Add(1)
+			time.Sleep(20 * time.Millisecond) // widen the window for AC-30
+			_ = r.ParseForm()
+			o.mu.Lock()
+			o.form = r.PostForm
+			o.user, o.pass, _ = r.BasicAuth()
+			o.mu.Unlock()
+			if o.fail {
+				w.WriteHeader(500)
+				return
+			}
+			fmt.Fprintf(w, `{"access_token":"tok-%d","expires_in":3600}`, n)
+			return
+		}
+		o.calls.Add(1)
+		a := r.Header.Get("Authorization")
+		if o.stale.Load() && a == "Bearer tok-1" {
+			w.WriteHeader(401)
+			return
+		}
+		w.Write([]byte("auth=" + a)) // echoes the token: the result must mask it
+	}))
+	t.Cleanup(o.Close)
+	return o
+}
+
+// oauthEngine sets up pay/prod with oauth2_cc against o (token URL tokenURL).
+func oauthEngine(t *testing.T, o *oauthAPI, tokenURL, clientAuth string) *Engine {
+	e := newEngine(t)
+	auth := &store.Injection{Mode: "oauth2_cc", Key: "cid", Secret: OAuthSecretName, TokenURL: tokenURL, Scope: "read write", ClientAuth: clientAuth}
+	apiEnv(t, e, "pay", "prod", []string{"127.0.0.1"}, policy.Open, auth, nil)
+	_ = e.SetSecret("pay", "prod", OAuthSecretName, "s3cr3t-value")
+	return e
+}
+
+func noLeak(t *testing.T, e *Engine, r *CallResult, values ...string) {
+	t.Helper()
+	acts := e.Activity(store.ActivityFilter{})
+	for _, v := range values {
+		if strings.Contains(r.Body+r.Message, v) {
+			t.Fatalf("%q in the result: %+v", v, r)
+		}
+		for _, a := range acts {
+			if strings.Contains(a.ReqBody+a.RespBody+a.URL+fmt.Sprint(a.ReqHeaders), v) {
+				t.Fatalf("%q in activity %d", v, a.ID)
+			}
+		}
+	}
+}
+
+// AC-27: client credentials in the body; the token is cached and never shown.
+func TestOAuthClientCredentials(t *testing.T) {
+	o := newOAuthAPI(t)
+	e := oauthEngine(t, o, o.URL+"/token", "")
+	for i := 0; i < 2; i++ {
+		r := apiCall(t, e, CallRequest{Service: "pay", Env: "prod", URL: o.URL + "/v1/me"})
+		if r.Status != 200 {
+			t.Fatalf("%+v", r)
+		}
+		noLeak(t, e, r, "s3cr3t-value", "tok-1")
+	}
+	f := o.form
+	if f.Get("grant_type") != "client_credentials" || f.Get("client_id") != "cid" || f.Get("client_secret") != "s3cr3t-value" || f.Get("scope") != "read write" {
+		t.Fatalf("form %v", f)
+	}
+	if o.tokens.Load() != 1 {
+		t.Fatalf("%d token requests: the token must be cached", o.tokens.Load())
+	}
+}
+
+// AC-27: client authentication with HTTP Basic instead of the body.
+func TestOAuthClientBasic(t *testing.T) {
+	o := newOAuthAPI(t)
+	e := oauthEngine(t, o, o.URL+"/token", "basic")
+	if r := apiCall(t, e, CallRequest{Service: "pay", Env: "prod", URL: o.URL + "/v1/me"}); r.Status != 200 {
+		t.Fatalf("%+v", r)
+	}
+	if o.user != "cid" || o.pass != "s3cr3t-value" || o.form.Has("client_secret") {
+		t.Fatalf("basic %q:%q form %v", o.user, o.pass, o.form)
+	}
+}
+
+// AC-28: a 401 fetches one new token and retries once.
+func TestOAuthRefreshOn401(t *testing.T) {
+	o := newOAuthAPI(t)
+	o.stale.Store(true)
+	e := oauthEngine(t, o, o.URL+"/token", "")
+	if r := apiCall(t, e, CallRequest{Service: "pay", Env: "prod", URL: o.URL + "/v1/me"}); r.Status != 200 {
+		t.Fatalf("%+v", r)
+	}
+	if o.tokens.Load() != 2 || o.calls.Load() != 2 {
+		t.Fatalf("tokens %d calls %d", o.tokens.Load(), o.calls.Load())
+	}
+}
+
+// AC-28a: a failed token request is reported once, without the secret.
+func TestOAuthTokenFailure(t *testing.T) {
+	o := newOAuthAPI(t)
+	o.fail = true
+	e := oauthEngine(t, o, o.URL+"/token", "")
+	r := apiCall(t, e, CallRequest{Service: "pay", Env: "prod", URL: o.URL + "/v1/me"})
+	if r.Decision != "deny" || !strings.Contains(r.Message, "token request failed") {
+		t.Fatalf("%+v", r)
+	}
+	if o.tokens.Load() != 1 || o.calls.Load() != 0 {
+		t.Fatalf("tokens %d calls %d", o.tokens.Load(), o.calls.Load())
+	}
+	noLeak(t, e, r, "s3cr3t-value")
+}
+
+// AC-29: a token URL host off the allowlist: no request, a host need naming the secret.
+func TestOAuthTokenHostNotAllowed(t *testing.T) {
+	o := newOAuthAPI(t)
+	_, port, _ := net.SplitHostPort(o.Listener.Addr().String())
+	e := oauthEngine(t, o, "http://localhost:"+port+"/token", "")
+	r := apiCall(t, e, CallRequest{Service: "pay", Env: "prod", URL: o.URL + "/v1/me"})
+	if r.Decision != "setup" || o.tokens.Load() != 0 || o.calls.Load() != 0 {
+		t.Fatalf("%+v tokens %d", r, o.tokens.Load())
+	}
+	var found bool
+	for _, n := range e.Needs() {
+		found = found || (n.Kind == "host" && n.Host == "localhost" && len(n.Secrets) == 1 && n.Secrets[0] == OAuthSecretName)
+	}
+	if !found {
+		t.Fatalf("needs %+v", e.Needs())
+	}
+}
+
+// AC-30: calls at once share one token request.
+func TestOAuthSingleFlight(t *testing.T) {
+	o := newOAuthAPI(t)
+	e := oauthEngine(t, o, o.URL+"/token", "")
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = e.Call(context.Background(), CallRequest{Code: "pay.me", Service: "pay", Env: "prod", Method: "GET", URL: o.URL + "/v1/me"})
+		}()
+	}
+	wg.Wait()
+	if o.tokens.Load() != 1 || o.calls.Load() != 8 {
+		t.Fatalf("tokens %d calls %d", o.tokens.Load(), o.calls.Load())
+	}
+}
+
+// Decision 5: running an oauth2_cc call again from history uses the service's auth.
+func TestRunActivityKeepsUserOnlyAuth(t *testing.T) {
+	o := newOAuthAPI(t)
+	e := oauthEngine(t, o, o.URL+"/token", "")
+	r := apiCall(t, e, CallRequest{Service: "pay", Env: "prod", URL: o.URL + "/v1/me"})
+	again, err := e.RunActivity(context.Background(), r.ActivityID)
+	if err != nil || again.Status != 200 {
+		t.Fatalf("%+v %v", again, err)
+	}
 }
