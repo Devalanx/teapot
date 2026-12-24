@@ -174,3 +174,33 @@ func TestNoToolForwardsPorts(t *testing.T) {
 		}
 	}
 }
+
+// sql_query is listed, refuses a secret in the query text, and list_services shows database logins.
+func TestSQLQueryTool(t *testing.T) {
+	eng := testEngine(t)
+	if err := eng.SetupSQL(engine.SQLSetup{Service: "shop", Engine: "postgres", Host: "localhost", Port: 5432, Database: "shop",
+		User: "app_ro", Password: "pw-123456", TLS: "disable"}); err != nil {
+		t.Fatal(err)
+	}
+	cs, ctx := connect(t, eng)
+	tools, _ := cs.ListTools(ctx, nil)
+	var found bool
+	for _, tl := range tools.Tools {
+		found = found || tl.Name == "sql_query"
+	}
+	if !found {
+		t.Fatal("sql_query not listed")
+	}
+	res, err := cs.CallTool(ctx, &msdk.CallToolParams{Name: "sql_query", Arguments: map[string]any{"service": "shop", "user": "app_ro", "query": "SELECT '{{secret.A}}'"}})
+	if err == nil && !res.IsError {
+		t.Fatal("a secret in the query must be refused")
+	}
+	ls, err := cs.CallTool(ctx, &msdk.CallToolParams{Name: "list_services"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(ls.StructuredContent)
+	if !strings.Contains(string(b), `"db":"postgres://localhost:5432/shop"`) || !strings.Contains(string(b), `"user":"app_ro"`) || !strings.Contains(string(b), `"kind":"sql"`) {
+		t.Fatalf("list_services: %s", b)
+	}
+}
