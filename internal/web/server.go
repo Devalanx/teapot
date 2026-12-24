@@ -142,6 +142,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/secret", s.guard(s.handleSecret))
 	s.mux.HandleFunc("POST /api/allow", s.guard(s.handleAllow))
 	s.mux.HandleFunc("POST /api/api-setup", s.guard(s.handleAPISetup))
+	s.mux.HandleFunc("POST /api/api/cert", s.guard(s.handleAPICert))
+	s.mux.HandleFunc("POST /api/api/test", s.guard(s.handleAPITest))
 	s.mux.HandleFunc("POST /api/access", s.guard(s.handleAccess))
 	s.mux.HandleFunc("POST /api/auth", s.guard(s.handleAuth))
 	s.mux.HandleFunc("POST /api/clear-needs", s.guard(s.handleClearNeeds))
