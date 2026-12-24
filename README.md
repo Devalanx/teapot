@@ -163,21 +163,26 @@ Teapot's own files and your private keys — so the safe path is also the only p
 ## Get started
 
 ```sh
-# 1. Build
-go build -trimpath -o ~/.local/bin/teapot ./cmd/teapot
+git clone git@github.com:Devalanx/teapot.git && cd teapot
+./install.sh
+```
 
-# 2. Choose a strong vault passphrase (it encrypts all your secrets)
+`install.sh` builds Teapot into `~/.local/bin`, installs the desktop app, and sets up
+Claude Code: the MCP server, the `teapot` skill, the guard hook that sends SSH and
+credentialed API calls through Teapot, and deny rules that keep agents away from the
+vault and `~/.ssh`. It's safe to re-run after `git pull`. Needs Go, python3, and
+Node/npm for the desktop app (`./install.sh --no-app` skips it).
+
+Optionally keep the vault unlocked without typing the passphrase each time:
+
+```sh
 mkdir -p ~/.config/teapot && chmod 700 ~/.config/teapot
 printf 'TEAPOT_PASSPHRASE=%s\n' 'your-long-passphrase' > ~/.config/teapot/daemon.env
 chmod 600 ~/.config/teapot/daemon.env
-
-# 3. Connect it to Claude Code (setup forms open in the desktop app)
-(cd desktop && npm install)
-claude mcp add teapot -s user \
-  -e TEAPOT_ELECTRON=$PWD/desktop/node_modules/electron/dist/electron \
-  -e TEAPOT_DESKTOP=$PWD/desktop \
-  -- ~/.local/bin/teapot mcp
 ```
+
+Secrets are not synced between machines: on a new laptop, agents ask for each
+login or token the first time they need it.
 
 Then just ask your agent: *"Check disk space on 203.0.113.10 as root."*
 Teapot's window opens, you enter the login once, and the agent carries on.
