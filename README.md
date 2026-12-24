@@ -91,6 +91,27 @@ Teapot ships SSH, HTTP, SQL and WinRM. Other protocols come as add-ons.
 - Login flows that mint short-lived tokens run on their own — the agent just calls
   the API.
 
+#### More ways to log in to an API
+
+Set these up in Teapot's window (the API form, or **settings** on an API environment). The agent can't pass them per call.
+
+- **OAuth2 client credentials.** Enter the token URL, the client id, the client secret and an optional scope. Teapot fetches the token, keeps it in the vault and renews it when it expires or the API answers 401. The token URL's host is added to the allowed hosts: a client secret is only ever sent to a host you allowed.
+- **AWS Signature V4.** Enter the region, the service (`execute-api`, `s3`, `es`…), the access key id and the secret access key, plus a session token for temporary credentials. Teapot signs each request as it is sent.
+- **Client certificate (mTLS).** Paste the certificate and its key. They combine with any login above, or choose "Client certificate only". The key is used, never shown.
+
+#### Trust
+
+- **Check certificate** pins the API host's certificate, like an SSH host key. If the certificate changes, calls stop before anything is sent: check it again if the change was expected.
+- A **private CA** (PEM) makes Teapot trust certificates your organization issues, instead of the system's CAs.
+- A pin covers the API host only. A token URL on another host is checked with the CA you set, or the system's.
+- **Through** sends calls through an SSH server you set up (a jump host). Teapot then reaches only the allowed hosts, on any port. The agent never gets a tunnel.
+
+#### Rules
+
+- **Read POST paths** (`/search`, `/v1/query/*`): POSTs to these only read, so `guarded` runs them without asking.
+- **GraphQL.** On a path ending in `/graphql`, or one you list, a query is a read and a mutation a write. Subscriptions are refused. A batch, a persisted query, or a document Teapot can't read is treated as a write.
+- Rules match only plain paths. A path with an escaped slash, `..` or `//` counts by its method, since the server could read it differently.
+
 ### Databases
 - **Postgres, MySQL / MariaDB and SQL Server** — the agent sends a query, Teapot
   logs in for it and returns the rows as JSON.
