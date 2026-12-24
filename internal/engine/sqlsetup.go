@@ -242,7 +242,7 @@ func (e *Engine) sqlDial(db *store.DBEndpoint) (Dialer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if msg := hopsUnavailable(chain); msg != "" {
+	if msg := e.hopsUnavailable(chain); msg != "" {
 		return nil, errors.New(msg)
 	}
 	return e.dialerFor(db.Addr, defaultDBPort[db.Engine], chain)

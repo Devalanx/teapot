@@ -158,7 +158,7 @@ func (e *Engine) FetchHostKey(ctx context.Context, addr string, via *store.ViaRe
 	if err != nil {
 		return nil, err
 	}
-	if msg := hopsUnavailable(chain); msg != "" { // a locked hop's login is not used, not even here
+	if msg := e.hopsUnavailable(chain); msg != "" { // a locked hop's login is not used, not even here
 		return nil, errors.New(msg)
 	}
 	d, err := e.dialerFor(addr, "22", chain)

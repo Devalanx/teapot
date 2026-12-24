@@ -68,6 +68,9 @@ func (e *Engine) gateApprove(ctx context.Context, g gateCall) *gateStop {
 		if e.consumeApproval(g.Service, g.Env, g.Code) {
 			return nil
 		}
+		if msg := tooBigToApprove(g.Request); msg != "" {
+			return &gateStop{Decision: "deny", Message: msg}
+		}
 		pid := e.recordPending(Pending{Code: g.Code, Service: g.Service, Env: g.Env, Method: strings.ToUpper(g.Kind),
 			URL: g.Kind + "://" + g.Target, Host: g.Target, Reason: g.Reason, Request: g.Request,
 			key: g.Code}) // the code IS the exact request

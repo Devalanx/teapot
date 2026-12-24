@@ -129,7 +129,7 @@ func (e *Engine) runConnector(ctx context.Context, c Connector, call connCall) c
 		if err != nil {
 			return nil, err.Error() + " — ask the user to fix the \"Through\" setting in the Teapot window"
 		}
-		return chain, hopsUnavailable(chain)
+		return chain, e.hopsUnavailable(chain)
 	}
 	chain, msg := chainFor()
 	if msg != "" {

@@ -53,10 +53,14 @@ func (e *Engine) checkVia(service, env string, via *store.ViaRef) error {
 
 // hopsUnavailable: a jump host obeys its own env's availability (AC-23). Only the
 // target's access level decides approval (AC-23b); a hop's level matters only
-// when it is locked.
-func hopsUnavailable(chain []viaHop) string {
+// when it is locked — or when the user stopped agents in the hop's environment
+// (stopping prod also stops dev targets reached through a prod jump host).
+func (e *Engine) hopsUnavailable(chain []viaHop) string {
 	for _, h := range chain {
+		g, _ := e.globalEnv(h.ref.Service, h.ref.Env)
 		switch {
+		case g.Stopped:
+			return fmt.Sprintf("jump host %s is in %s, where the user stopped agents — ask them to resume", h.ref, g.Name)
 		case h.env.Disabled:
 			return fmt.Sprintf("jump host %s is disabled — enable it in Teapot to use it", h.ref)
 		case h.env.Access == policy.Locked:

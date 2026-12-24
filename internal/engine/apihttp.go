@@ -121,7 +121,7 @@ func (e *Engine) apiDialer(self store.ViaRef, via *store.ViaRef, hosts []string)
 	if err != nil {
 		return nil, err
 	}
-	if msg := hopsUnavailable(chain); msg != "" {
+	if msg := e.hopsUnavailable(chain); msg != "" {
 		return nil, errors.New(msg)
 	}
 	d, err := e.dialerFor("", "", chain)

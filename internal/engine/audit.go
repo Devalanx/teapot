@@ -88,10 +88,18 @@ type bucket struct {
 	last   time.Time
 }
 
+const maxBuckets = 4096
+
 func (e *Engine) takeToken(key string, limit int) bool {
 	e.rateMu.Lock()
 	defer e.rateMu.Unlock()
 	now := e.now()
+	if _, ok := e.buckets[key]; !ok && len(e.buckets) >= maxBuckets {
+		// Service/env names come from the agent: bound the map. Names past the cap
+		// share one bucket, so spraying new names neither grows memory nor resets
+		// anyone's limit.
+		key = "\x00overflow"
+	}
 	b, ok := e.buckets[key]
 	if !ok {
 		b = &bucket{tokens: float64(limit), last: now}

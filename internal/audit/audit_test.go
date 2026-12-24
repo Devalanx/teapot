@@ -194,3 +194,26 @@ func TestLongSummaryCapped(t *testing.T) {
 		t.Fatal("summary not capped")
 	}
 }
+
+// A forged line appended to the file can't capture the chain: the next real
+// record still chains from the head kept in the vault.
+func TestForgedTailDoesNotCaptureChain(t *testing.T) {
+	l, path := newLog(t, 3)
+	_, headMac, _ := l.headValue()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.WriteString(`{"seq":999999,"mac":"x"}` + "\n")
+	f.Close()
+	if err := l.Append(Record{Kind: "k", Actor: Human, Summary: "after"}); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := l.tail()
+	if r == nil || r.Seq != 4 || r.Prev != headMac {
+		t.Fatalf("new record must chain from the vault head: %+v (head %s)", r, headMac)
+	}
+	if _, err := l.Verify(); err == nil {
+		t.Fatal("the forged line must still be reported")
+	}
+}

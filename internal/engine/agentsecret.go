@@ -21,6 +21,9 @@ func (e *Engine) AgentSetSecret(service, env, name, value string, generate int) 
 	if !secretNameRe.MatchString(name) {
 		return fmt.Errorf("secret name %q: use letters, digits, _ . - (max 64)", name)
 	}
+	if msg := e.agentGuard(service, env); msg != "" {
+		return errors.New(msg)
+	}
 	if (value == "") == (generate <= 0) {
 		return errors.New("give exactly one of value or generate")
 	}

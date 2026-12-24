@@ -55,6 +55,9 @@ func (e *Engine) Plan(ctx context.Context, r PlanRequest) (*PlanResult, error) {
 	if len(r.Steps) == 0 || len(r.Steps) > maxPlanSteps {
 		return nil, fmt.Errorf("a plan has 1 to %d steps", maxPlanSteps)
 	}
+	if msg := e.agentGuard(r.Service, r.Env); msg != "" { // stopped env / rate limit: no plan cards either
+		return &PlanResult{Decision: "deny", Steps: len(r.Steps), Message: msg}, nil
+	}
 	env, ok := e.store.GetEnv(r.Service, r.Env)
 	if !ok {
 		return nil, fmt.Errorf("environment %q not found for service %q — set it up first by calling the tool directly", r.Env, r.Service)
@@ -74,7 +77,7 @@ func (e *Engine) Plan(ctx context.Context, r PlanRequest) (*PlanResult, error) {
 				Message: fmt.Sprintf("step %d: the environment's access level forbids it — nothing in the plan was approved", i+1)}, nil
 		}
 		keys = append(keys, key)
-		texts = append(texts, s.Tool+": "+capText(text))
+		texts = append(texts, s.Tool+": "+text)
 	}
 	sum := sha256.Sum256([]byte(strings.Join(keys, "\x00\x00")))
 	key := "plan:" + hex.EncodeToString(sum[:16])
@@ -85,6 +88,9 @@ func (e *Engine) Plan(ctx context.Context, r PlanRequest) (*PlanResult, error) {
 	numbered := make([]string, len(texts))
 	for i, t := range texts {
 		numbered[i] = fmt.Sprintf("%d. %s", i+1, t)
+	}
+	if msg := tooBigToApprove(strings.Join(numbered, "\n\n")); msg != "" {
+		return &PlanResult{Decision: "deny", Steps: len(r.Steps), Message: msg}, nil
 	}
 	pid := e.recordPending(Pending{Kind: "plan", Code: "plan", Service: r.Service, Env: r.Env, Method: "PLAN",
 		Host: planTarget(env), Reason: r.Reason, Request: strings.Join(numbered, "\n\n"), Steps: texts, key: key, planKeys: keys})

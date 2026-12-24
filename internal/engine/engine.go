@@ -882,8 +882,12 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	case policy.AskHuman:
 		key := httpApprovalCode(r)
 		if !e.consumeApproval(r.Service, r.Env, key) {
+			text := e.httpRequestText(r)
+			if msg := tooBigToApprove(text); msg != "" {
+				return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: msg}, false), nil, nil
+			}
 			pid := e.recordPending(Pending{Code: r.Code, Service: r.Service, Env: r.Env, Method: r.Method, URL: r.URL,
-				Host: host, Reason: r.Reason, Request: e.httpRequestText(r), key: key})
+				Host: host, Reason: r.Reason, Request: text, key: key})
 			approved, denied := e.waitApproval(ctx, r.Service, r.Env, key, pid)
 			if denied {
 				return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: "the user denied this call"}, false), nil, nil
@@ -917,7 +921,7 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	if via {
 		chain, err := e.walkVia(store.ViaRef{Service: r.Service, Env: r.Env}, env.API.Via)
 		if err == nil {
-			if msg := hopsUnavailable(chain); msg != "" {
+			if msg := e.hopsUnavailable(chain); msg != "" {
 				err = errors.New(msg)
 			}
 		}

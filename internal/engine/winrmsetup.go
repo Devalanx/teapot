@@ -199,7 +199,7 @@ func (e *Engine) winrmDial(w *store.WinRMEndpoint) (Dialer, error) {
 	if err != nil {
 		return nil, err
 	}
-	if msg := hopsUnavailable(chain); msg != "" {
+	if msg := e.hopsUnavailable(chain); msg != "" {
 		return nil, errors.New(msg)
 	}
 	return e.dialerFor(w.Addr, winrmPort(w), chain)

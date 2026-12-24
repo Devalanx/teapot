@@ -248,7 +248,10 @@ let ownOrigin = ''
 function trustedConsole(u) {
   if (!consoleURL(u)) return false
   const x = new URL(u)
-  if (hardened && x.origin === hardened.origin) return servedByDaemon(hardened.port)
+  // Hardened mode: ONLY the daemon's console. The user-owned teapot binary (and so
+  // any console it serves) is replaceable by a same-user agent, which could show a
+  // look-alike login page and phish the vault passphrase.
+  if (hardened) return x.origin === hardened.origin && servedByDaemon(hardened.port)
   return x.origin === ownOrigin || isTeapotPort(Number(x.port))
 }
 

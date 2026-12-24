@@ -4,6 +4,10 @@
 // no passphrase) can read the file but cannot forge, edit, reorder or drop a
 // record without Verify noticing. The head (last seq + MAC) is also kept in the
 // vault, so cutting records off the end is detected too.
+//
+// Limit: in normal mode the agent can copy the vault file and the log and later
+// put both back, rolling the log back to that moment without breaking the chain.
+// Hardened mode (vault owned by another OS user) closes that.
 package audit
 
 import (
@@ -115,7 +119,7 @@ func (l *Log) Append(r Record) error {
 	if key == nil {
 		return ErrNoKey
 	}
-	seq, prev, err := l.last()
+	seq, prev, err := l.last(key)
 	if err != nil {
 		return err
 	}
@@ -150,49 +154,50 @@ func (l *Log) Append(r Record) error {
 	return l.head.SetMeta(headName, strconv.FormatInt(r.Seq, 10)+":"+r.Mac)
 }
 
-// last is the newest record's seq and MAC: the file's last line, unless the vault
-// head is further along (the file was cut short) or that line is unreadable. Then
-// the chain goes on from the head, so the damage stays visible to Verify instead
-// of being papered over by a new head.
-func (l *Log) last() (int64, string, error) {
-	seq, mac, err := l.tail()
-	if err != nil {
-		return 0, "", err
-	}
-	if hs, hm, ok := l.headValue(); ok && (hs > seq || mac == "") {
+// last is the record the next one chains from. The head kept in the vault is
+// authoritative: whatever the file's end says (cut short, or an appended forged
+// line), new records chain from the real head, so damage stays visible to Verify
+// and a forged line can't capture the chain. Without a head (a fresh vault), the
+// file's last line is used only if its MAC checks out.
+func (l *Log) last(key []byte) (int64, string, error) {
+	if hs, hm, ok := l.headValue(); ok {
 		return hs, hm, nil
 	}
-	return seq, mac, nil
+	r, err := l.tail()
+	if err != nil || r == nil || !hmac.Equal([]byte(sign(key, *r)), []byte(r.Mac)) {
+		return 0, "", err
+	}
+	return r.Seq, r.Mac, nil
 }
 
-// tail reads the file's last record ("" mac when there is none or it's unreadable).
-func (l *Log) tail() (int64, string, error) {
+// tail reads the file's last record (nil when there is none or it's unreadable).
+func (l *Log) tail() (*Record, error) {
 	f, err := os.Open(l.path)
 	if errors.Is(err, os.ErrNotExist) {
-		return 0, "", nil
+		return nil, nil
 	}
 	if err != nil {
-		return 0, "", err
+		return nil, err
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil {
-		return 0, "", err
+		return nil, err
 	}
 	off := max(st.Size()-tailSize, 0)
 	buf := make([]byte, st.Size()-off)
 	if _, err := f.ReadAt(buf, off); err != nil && err != io.EOF {
-		return 0, "", err
+		return nil, err
 	}
 	buf = bytes.TrimRight(buf, "\n")
 	if len(buf) == 0 {
-		return 0, "", nil
+		return nil, nil
 	}
 	var r Record
 	if json.Unmarshal(buf[bytes.LastIndexByte(buf, '\n')+1:], &r) != nil {
-		return 0, "", nil
+		return nil, nil
 	}
-	return r.Seq, r.Mac, nil
+	return &r, nil
 }
 
 func (l *Log) headValue() (int64, string, bool) {

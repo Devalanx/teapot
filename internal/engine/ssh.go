@@ -232,7 +232,7 @@ func (e *Engine) SSHExec(ctx context.Context, r SSHRequest) (*SSHResult, error) 
 			return nil, e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target,
 				Message: err.Error() + " — ask the user to fix this server's \"Through\" setting in the Teapot window"})
 		}
-		if msg := hopsUnavailable(chain); msg != "" {
+		if msg := e.hopsUnavailable(chain); msg != "" {
 			return nil, e.sshLog(r, target, &SSHResult{Decision: "deny", Target: target, Message: msg})
 		}
 		return chain, nil

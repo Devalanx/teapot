@@ -237,7 +237,7 @@ func hardenedInstall(args []string) error {
 	if err := chownMode(hardened.DataDir, tuid, tgid, 0o700); err != nil {
 		return err
 	}
-	if err := offerMove(filepath.Join(human.HomeDir, ".config", "teapot"), tuid, tgid); err != nil {
+	if err := offerMove(filepath.Join(human.HomeDir, ".config", "teapot"), uid, tuid, tgid); err != nil {
 		return err
 	}
 	if _, err := os.Stat(filepath.Join(hardened.DataDir, "vault.bin")); os.IsNotExist(err) {
@@ -276,8 +276,10 @@ Hardened mode is on.
 
 // offerMove copies the human's existing Teapot data into the daemon's data dir if
 // they say so. It never needs the passphrase: the vault is checked when the human
-// logs in. Existing files in the data dir are never overwritten.
-func offerMove(src string, uid, gid uint32) error {
+// logs in. Existing files in the data dir are never overwritten. This runs as root
+// on paths an agent can plant, so each file must be a regular file (not a symlink)
+// owned by the login user (openUserFile) — never e.g. a link to /etc/shadow.
+func offerMove(src string, owner, uid, gid uint32) error {
 	var found []string
 	for _, f := range dataFiles {
 		if _, err := os.Stat(filepath.Join(src, f)); err == nil {
@@ -301,7 +303,13 @@ func offerMove(src string, uid, gid uint32) error {
 			continue
 		}
 		step("copy %s → %s (teapot:teapot 0600)", filepath.Join(src, f), dst)
-		if err := installFile(filepath.Join(src, f), dst, 0o600, uid, gid); err != nil {
+		in, err := openUserFile(filepath.Join(src, f), owner)
+		if err != nil {
+			return err
+		}
+		err = installFrom(in, dst, 0o600, uid, gid)
+		in.Close()
+		if err != nil {
 			return err
 		}
 	}
@@ -340,14 +348,18 @@ func createVault(uid, gid uint32) error {
 
 // installFile copies src to dst (temp file + rename) with mode and owner.
 func installFile(src, dst string, mode os.FileMode, uid, gid uint32) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
 	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	return installFrom(in, dst, mode, uid, gid)
+}
+
+func installFrom(in io.Reader, dst string, mode os.FileMode, uid, gid uint32) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
 	tmp := dst + ".tmp"
 	out, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
 	if err != nil {

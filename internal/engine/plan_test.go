@@ -193,7 +193,7 @@ func TestPendingFullRequestMasked(t *testing.T) {
 		e    *Engine
 		want []string
 	}{
-		{e, []string{"POST " + srv.URL + "/p?k=[REDACTED]", "X-Debug: [REDACTED]", "secret API_TOKEN as bearer", "pw=[REDACTED]&abcdefghij", "bytes in all"}},
+		{e, []string{"POST " + srv.URL + "/p?k=[REDACTED]", "X-Debug: [REDACTED]", "secret API_TOKEN as bearer", "pw=[REDACTED]&abcdefghij", strings.Repeat("abcdefghij", 600)}}, // shown in full, never cut
 		{es, []string{"[as root] systemctl restart app", "--- stdin ---\n{{secret.DB_PW}}\n[REDACTED]"}},
 		{ew, []string{"Restart-Service app\n--- stdin ($TeapotStdin) ---\n[REDACTED]"}},
 		{eq, []string{"UPDATE u SET pw = $1\n--- params ---", "{{secret.PW}}", "[REDACTED]"}},
@@ -206,13 +206,20 @@ func TestPendingFullRequestMasked(t *testing.T) {
 		if strings.Contains(p[0].Request, secret) {
 			t.Fatalf("case %d: secret leaked: %q", i, p[0].Request)
 		}
-		if len(p[0].Request) > maxRequestText+64 {
-			t.Fatalf("case %d: request not capped: %d bytes", i, len(p[0].Request))
-		}
 		for _, w := range c.want {
 			if !strings.Contains(p[0].Request, w) {
 				t.Fatalf("case %d: request lacks %q:\n%s", i, w, p[0].Request)
 			}
 		}
+	}
+}
+
+// A request too big to show in full is refused, never shown cut off on a card.
+func TestTooBigToApproveIsRefused(t *testing.T) {
+	if tooBigToApprove(strings.Repeat("x", maxRequestText)) != "" {
+		t.Fatal("a request at the limit must be approvable")
+	}
+	if tooBigToApprove(strings.Repeat("x", maxRequestText+1)) == "" {
+		t.Fatal("a request over the limit must be refused")
 	}
 }
