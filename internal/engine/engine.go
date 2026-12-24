@@ -399,7 +399,7 @@ func (e *Engine) SecretDisabled(service, env, name string) bool {
 // RevealSecret returns a secret's value for the HUMAN console (loopback, token-
 // gated). The agent never gets this; the human is the trust root. ok=false if unset.
 func (e *Engine) RevealSecret(service, env, name string) (string, bool) {
-	if name == SSHKeyName || name == SSHKeyPassName {
+	if name == SSHKeyName || name == SSHKeyPassName || name == HTTPClientKeyName {
 		return "", false // private keys are used, never shown
 	}
 	return e.vault.Get(service, env, name)
@@ -700,6 +700,12 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 		r.Injections = []store.Injection{*svc.Auth}
 	}
 
+	// Through a jump host Teapot reaches only the allowed hosts (decision 11).
+	via := env.API != nil && env.API.Via != nil
+	if via && len(env.Hosts) == 0 {
+		return e.deny(r, errViaNeedsHosts.Error()), nil, nil
+	}
+
 	// Exfil guard, scaled by access level: an "open" env trusts the agent to any host
 	// (handy for local/dev), while guarded/ask/locked envs enforce the allowlist — the
 	// stricter the level, the tighter the leash on where a secret may go.
@@ -720,8 +726,8 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 			[]Need{n}, nil
 	}
 
-	usesSecret := len(r.Injections) > 0 || (!r.IsAuth && svc != nil && svc.Flow != nil)
-	if (env.Access != policy.Open && env.Access != policy.Full) || usesSecret {
+	usesSecret := len(r.Injections) > 0 || (!r.IsAuth && svc != nil && svc.Flow != nil) || (env.API != nil && env.API.ClientCert)
+	if (env.Access != policy.Open && env.Access != policy.Full) || usesSecret || via {
 		if len(env.Hosts) == 0 {
 			var sent []string
 			for _, in := range r.Injections {
@@ -779,20 +785,48 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 		usedFlow = true
 	}
 
+	// A jump host's login is checked like the SSH connector's (AC-23a): a missing
+	// one opens Teapot's window and the call waits for it.
+	if via {
+		chain, err := e.walkVia(store.ViaRef{Service: r.Service, Env: r.Env}, env.API.Via)
+		if err == nil {
+			if msg := hopsUnavailable(chain); msg != "" {
+				err = errors.New(msg)
+			}
+		}
+		if err != nil {
+			return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: err.Error()}, false), nil, nil
+		}
+		for _, h := range chain {
+			g := gateCall{Kind: "ssh", Service: h.ref.Service, Env: h.ref.Env, Code: r.Code, What: "call"}
+			if st := e.gateSecrets(ctx, g, func() []string { return e.sshMissing(h.ref.Service, h.ref.Env, nil) }); st != nil {
+				return e.logged(r, host, &CallResult{Decision: st.Decision, Host: host, Message: st.Message}, false), nil, nil
+			}
+		}
+	}
+
 	// Missing-secret check: record a need (so the UI can open) and return a clean
 	// deny with guidance, rather than erroring. The agent tells the human to add it.
+	var names []string
+	for _, in := range r.Injections {
+		names = append(names, requiredSecrets(in)...)
+	}
+	if env.API != nil && env.API.ClientCert {
+		names = append(names, HTTPClientCertName, HTTPClientKeyName)
+	}
 	var missing []string
 	var asked []Need
-	for _, in := range r.Injections {
-		if !e.vault.Has(r.Service, r.Env, in.Secret) || e.store.IsSecretDisabled(r.Service, r.Env, in.Secret) {
-			n := Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: in.Secret, Code: r.Code}
-			if e.Declined(n) {
-				return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: declinedMsg(in.Secret + " for " + r.Service + "/" + r.Env)}, false), nil, nil
-			}
-			missing = append(missing, in.Secret)
-			asked = append(asked, n)
-			e.recordNeed(n)
+	for _, name := range names {
+		if slices.Contains(missing, name) || (e.vault.Has(r.Service, r.Env, name) && !e.store.IsSecretDisabled(r.Service, r.Env, name)) {
+			continue
 		}
+		n := Need{Kind: "secret", Service: r.Service, Env: r.Env, Secret: name, Code: r.Code}
+		if e.Declined(n) {
+			return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: declinedMsg(name + " for " + r.Service + "/" + r.Env)}, false), nil, nil
+		}
+		missing = append(missing, name)
+		asked = append(asked, n)
+		e.recordNeed(n)
 	}
 	if len(missing) > 0 {
 		return &CallResult{Decision: "setup", Host: host,
@@ -800,10 +834,16 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 			asked, nil
 	}
 
+	get := e.vaultGet(r.Service, r.Env)
+	rt, err := e.routeFor(r.Service, r.Env, env, r.URL, get)
+	if err != nil {
+		return e.logged(r, host, &CallResult{Decision: "deny", Host: host, Message: e.red.Mask(err.Error())}, false), nil, nil
+	}
+
 	// Build + inject + send. Factored into a closure so an auth-flow 401 can re-mint
 	// the token and retry once with the fresh value (inject re-reads the vault).
 	send := func() (*httpexec.Response, error) {
-		out := httpexec.Request{Method: r.Method, URL: r.URL, Body: r.Body, Headers: map[string]string{}}
+		out := httpexec.Request{Method: r.Method, URL: r.URL, Body: r.Body, Headers: map[string]string{}, TLS: rt.tls, Dial: rt.dial}
 		for k, v := range r.Headers {
 			out.Headers[k] = v
 		}
@@ -815,7 +855,7 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 
 	resp, err := send()
 	if err != nil {
-		return e.logged(r, host, &CallResult{Decision: "allow", Host: host, Message: "transport error: " + err.Error()}, false), nil, nil
+		return e.logged(r, host, &CallResult{Decision: "allow", Host: host, Message: e.transportMsg(err, rt)}, false), nil, nil
 	}
 
 	// A 401 on an auto-authenticated call means the cached token went stale. Drop it,
@@ -876,6 +916,11 @@ func (e *Engine) ensureToken(ctx context.Context, service, env string, flow *sto
 	for k, v := range act.ReqHeaders {
 		out.Headers[k] = v
 	}
+	rt, err := e.routeFor(service, env, en, act.URL, e.vaultGet(service, env))
+	if err != nil {
+		return err
+	}
+	out.TLS, out.Dial = rt.tls, rt.dial
 	if err := e.inject(&out, service, env, act.Injections); err != nil {
 		return err
 	}
@@ -997,6 +1042,9 @@ func (e *Engine) inject(out *httpexec.Request, service, env string, injs []store
 			q.Set(in.Key, val)
 			u.RawQuery = q.Encode()
 			out.URL = u.String()
+			if esc := url.QueryEscape(val); esc != val {
+				e.red.Add(esc) // the URL carries the escaped form; a transport error quotes it
+			}
 		case "form":
 			// Append an x-www-form-urlencoded field from the vault — for OAuth2
 			// password/client-credentials grants and form logins, whose secrets live

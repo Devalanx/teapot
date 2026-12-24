@@ -35,7 +35,8 @@ const (
 // reservedSecretNames are login credentials; capture may not write them and HTTP
 // calls may not send them (AC-16, AC-52).
 var reservedSecretNames = []string{SSHKeyName, SSHKeyPassName, SSHPasswordName, SudoPasswordName,
-	DBPasswordName, DBClientCertName, DBClientKeyName, WinRMPasswordName}
+	DBPasswordName, DBClientCertName, DBClientKeyName, WinRMPasswordName,
+	HTTPClientCertName, HTTPClientKeyName, AWSSecretKeyName}
 
 // secretRef matches {{secret.NAME}} (spaces inside the braces allowed).
 var secretRef = regexp.MustCompile(`\{\{\s*secret\.([A-Za-z0-9_.-]+)\s*\}\}`)

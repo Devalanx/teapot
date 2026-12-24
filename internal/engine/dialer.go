@@ -29,21 +29,30 @@ type hopDial struct {
 	auth   sshexec.Auth
 }
 
-// pinnedDialer connects only to allowed (host:port), through hops in order.
+// pinnedDialer connects only to allowed (host:port), through hops in order. With
+// check set it connects to any address check accepts instead (an API env reaches
+// its allowed hosts, any port, through a jump host).
 type pinnedDialer struct {
 	allowed string
 	hops    []hopDial
+	check   func(addr string) error
 }
 
 var _ Dialer = (*pinnedDialer)(nil)
 
 func (d *pinnedDialer) DialContext(ctx context.Context, network, addr string) (net.Conn, error) {
-	if network != "tcp" || !sameAddr(addr, d.allowed) {
+	target := d.allowed
+	if d.check != nil && network == "tcp" {
+		if err := d.check(addr); err != nil {
+			return nil, err
+		}
+		target = addr
+	} else if network != "tcp" || !sameAddr(addr, d.allowed) {
 		return nil, fmt.Errorf("address not allowed: %s %s (this endpoint may only reach %s)", network, addr, d.allowed)
 	}
 	if len(d.hops) == 0 {
 		var nd net.Dialer
-		return nd.DialContext(ctx, "tcp", d.allowed)
+		return nd.DialContext(ctx, "tcp", target)
 	}
 	var clients []*ssh.Client
 	closeAll := func() {
@@ -63,12 +72,12 @@ func (d *pinnedDialer) DialContext(ctx context.Context, network, addr string) (n
 		clients = append(clients, c)
 		next = c.DialContext
 	}
-	conn, err := next(ctx, "tcp", d.allowed)
+	conn, err := next(ctx, "tcp", target)
 	if err != nil {
 		closeAll()
 		last := d.hops[len(d.hops)-1]
 		return nil, &hopError{hop: last.name, addr: last.target.User + "@" + last.target.Addr,
-			err: fmt.Errorf("could not reach %s: %w", d.allowed, err)}
+			err: fmt.Errorf("could not reach %s: %w", target, err)}
 	}
 	return &chainConn{Conn: conn, closeAll: closeAll}, nil
 }
