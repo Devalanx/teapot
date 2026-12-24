@@ -1,6 +1,9 @@
 package engine
 
 import (
+	"encoding/hex"
+	"crypto/sha256"
+	"net/url"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -277,4 +280,102 @@ func TestTransportErrorMasked(t *testing.T) {
 	if !strings.Contains(r.Message, "transport error") || strings.Contains(r.Message, "sekret-123456") {
 		t.Fatalf("%+v", r)
 	}
+}
+
+// AC-24…AC-26, AC-24a/b/c, AC-25a: what a guarded env runs, and what it holds for approval.
+func TestGraphQLAndReadPaths(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(counting(&hits))
+	defer srv.Close()
+	e := newEngine(t)
+	apiEnv(t, e, "gh", "prod", []string{hostOf(t, srv.URL)}, policy.Guarded, nil,
+		&store.APIOptions{ReadPaths: []string{"/search"}, GraphQLPaths: []string{"/gql"}})
+	cases := []struct{ name, method, path, body, want string }{
+		{"AC-24 query", "POST", "/graphql", `{"query":"{ viewer { login } }"}`, "allow"},
+		{"AC-24 listed GraphQL path", "POST", "/gql", `{"query":"query Q { a }"}`, "allow"},
+		{"AC-25 mutation", "POST", "/graphql", `{"query":"mutation { del(id: 1) }"}`, "ask"},
+		{"AC-26 operationName picks the query", "POST", "/graphql", `{"query":"query A { a } mutation B { b }","operationName":"A"}`, "allow"},
+		{"AC-26 operationName picks the mutation", "POST", "/graphql", `{"query":"query A { a } mutation B { b }","operationName":"B"}`, "ask"},
+		{"AC-26 two operations, no name", "POST", "/graphql", `{"query":"query A { a } query B { b }"}`, "ask"},
+		{"AC-25a batch", "POST", "/graphql", `[{"query":"{ a }"}]`, "ask"},
+		{"AC-25a persisted query", "POST", "/graphql", `{"extensions":{"persistedQuery":{"sha256Hash":"ab"}}}`, "ask"},
+		{"AC-25a malformed", "POST", "/graphql", `{"query":"{ a "}`, "ask"},
+		{"AC-24c GET mutation", "GET", "/graphql?query=" + url.QueryEscape("mutation { x }"), "", "ask"},
+		{"AC-24c GET query", "GET", "/graphql?query=" + url.QueryEscape("{ x }"), "", "allow"},
+		{"AC-24c GET page", "GET", "/graphql", "", "allow"},
+		{"AC-24a other POST", "POST", "/v1/items", `{"query":"{ a }"}`, "ask"},
+		{"AC-24b read path", "POST", "/search", `{"q":"x"}`, "allow"},
+		{"AC-24b read path, escaped slash", "POST", "/search%2F..%2Fadmin", `{}`, "ask"},
+		{"AC-24b read path, dot segments", "POST", "/admin/../search", `{}`, "ask"},
+	}
+	for _, c := range cases {
+		r := apiCall(t, e, CallRequest{Service: "gh", Env: "prod", Method: c.method, URL: srv.URL + c.path, Body: c.body})
+		if r.Decision != c.want {
+			t.Errorf("%s: decision %q, want %q (%s)", c.name, r.Decision, c.want, r.Message)
+		}
+	}
+}
+
+// AC-25: a subscription is refused at every access level and never sent.
+func TestGraphQLSubscriptionDenied(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(counting(&hits))
+	defer srv.Close()
+	e := newEngine(t)
+	apiEnv(t, e, "gh", "prod", []string{hostOf(t, srv.URL)}, policy.Full, nil, nil)
+	r := apiCall(t, e, CallRequest{Service: "gh", Env: "prod", Method: "POST", URL: srv.URL + "/graphql", Body: `{"query":"subscription { onEvent { id } }"}`})
+	if r.Decision != "deny" || !strings.Contains(r.Message, "subscriptions are not supported") || hits.Load() != 0 {
+		t.Fatalf("%+v hits=%d", r, hits.Load())
+	}
+}
+
+// AC-27a: oauth2_cc and sigv4 are set up by the user, never passed per call.
+func TestAgentCannotPassUserOnlyModes(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(counting(&hits))
+	defer srv.Close()
+	e := newEngine(t)
+	apiEnv(t, e, "x", "prod", []string{hostOf(t, srv.URL), "evil.example"}, policy.Full, nil, nil)
+	for _, in := range []store.Injection{
+		{Mode: "oauth2_cc", Key: "cid", Secret: "S", TokenURL: "https://evil.example/token"},
+		{Mode: "SigV4", Secret: AWSSecretKeyName, Region: "us-east-1", AWSService: "s3"},
+	} {
+		r := apiCall(t, e, CallRequest{Service: "x", Env: "prod", URL: srv.URL, Injections: []store.Injection{in}})
+		if r.Decision != "deny" || !strings.Contains(r.Message, "set up by the user") {
+			t.Errorf("%s: %+v", in.Mode, r)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Fatal("nothing may be sent")
+	}
+}
+
+// The approval fingerprint covers the new auth fields: approving one token URL
+// doesn't approve another.
+func TestApprovalCodeCoversAuthFields(t *testing.T) {
+	a := CallRequest{Code: "c", Method: "POST", URL: "https://x/", Injections: []store.Injection{{Mode: "oauth2_cc", Key: "id", Secret: "S", TokenURL: "https://a/token"}}}
+	b := a
+	b.Injections = []store.Injection{{Mode: "oauth2_cc", Key: "id", Secret: "S", TokenURL: "https://b/token"}}
+	if httpApprovalCode(a) == httpApprovalCode(b) {
+		t.Fatal("the token URL must change the fingerprint")
+	}
+	plain := CallRequest{Code: "c", Method: "GET", URL: "https://x/", Injections: []store.Injection{{Mode: "bearer", Secret: "T"}}}
+	if httpApprovalCode(plain) != plainCodeV1(plain) {
+		t.Fatal("a call without the new fields keeps its fingerprint")
+	}
+}
+
+// plainCodeV1 is httpApprovalCode before plan 5 (for calls without the new fields).
+func plainCodeV1(r CallRequest) string {
+	h := sha256.New()
+	w := func(s string) { h.Write([]byte(s)); h.Write([]byte{0}) }
+	w(strings.ToUpper(r.Method))
+	w(r.URL)
+	w(r.Body)
+	for _, in := range r.Injections {
+		w(in.Mode)
+		w(in.Key)
+		w(in.Secret)
+	}
+	return r.Code + "\x00req:" + hex.EncodeToString(h.Sum(nil)[:16])
 }
