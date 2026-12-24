@@ -126,6 +126,7 @@
     <div id="newmenu" class="menu" style="display:none">
       <div class="mi" onclick="newSSH()"><b>SSH server</b><span class="mut">log in to a machine — commands, files</span></div>
       <div class="mi" onclick="newSQL()"><b>Database</b><span class="mut">Postgres, MySQL or SQL Server — queries</span></div>
+      <div class="mi" onclick="newWinRM()"><b>Windows server</b><span class="mut">PowerShell over WinRM</span></div>
       <div class="mi" onclick="newAPIAsk()"><b>API</b><span class="mut">call an HTTP service with a key or token</span></div>
       <div id="newapi" style="display:none;gap:6px;padding:6px 8px 4px"><input id="newapiname" placeholder="API name, e.g. stripe" style="flex:1;min-width:0" onkeydown="if(event.key==='Enter')newAPI()"><button class="go" style="padding:6px 10px" onclick="newAPI()">Create</button></div>
     </div>
@@ -183,7 +184,7 @@ let TOKEN = '';
 let ENVS = ['local','dev','stg','prod'];
 const NOREVEAL = ['SSH_KEY','SSH_KEY_PASSPHRASE','DB_CLIENT_KEY']; // private keys are used, never shown
 // columns = the current service's envs (an SSH server may have just "default")
-function setEnvs(){ const s=svc(CUR); const list=(s&&s.kind==='ssh') ? s.envs.filter(e=>e.ssh) : (s&&s.kind==='sql') ? s.envs.filter(e=>e.db) : (s?s.envs:[]); ENVS = list.length ? list.map(e=>e.name) : ['local','dev','stg','prod']; } // SSH servers: one column per login user
+function setEnvs(){ const s=svc(CUR); const list=(s&&s.kind==='ssh') ? s.envs.filter(e=>e.ssh) : (s&&s.kind==='sql') ? s.envs.filter(e=>e.db) : (s&&s.kind==='winrm') ? s.envs.filter(e=>e.winrm) : (s?s.envs:[]); ENVS = list.length ? list.map(e=>e.name) : ['local','dev','stg','prod']; } // SSH servers: one column per login user
 let FOCUS = null, focusDone = false;
 HASH.slice(1).forEach(p=>{ if(p.startsWith('focus=')){ const v=p.slice(6).split('|').map(decodeURIComponent); FOCUS={kind:v[0],service:v[1],env:v[2],detail:v[3]}; }});
 let STATE = {services:[],needs:[],pendings:[]}, CUR = null, ACTS = [], TABNAME = (FOCUS&&FOCUS.kind==='approval')?'approvals':'secrets';
@@ -213,6 +214,7 @@ async function load(){
 // resource kinds: collapsible sections with an icon and a count.
 const KINDS=[
   {k:'ssh', label:'SSH servers', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12 15h5"/></svg>'},
+  {k:'winrm', label:'Windows servers', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5l8-1v7H3zM13 4l8-1v8h-8zM3 13h8v7l-8-1zM13 13h8v8l-8-1z"/></svg>'},
   {k:'sql', label:'Databases', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3"/></svg>'},
   {k:'api', label:'APIs', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>'},
   {k:'new', label:'Not set up', ico:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-dasharray="3 3"><circle cx="12" cy="12" r="9"/></svg>'},
@@ -221,7 +223,7 @@ const CHEV='<svg class="chev" width="11" height="11" viewBox="0 0 24 24" fill="n
 function closedGroups(){ try{ return JSON.parse(localStorage.getItem('teapot.closed')||'[]'); }catch(e){ return []; } }
 function toggleGroup(k){ let c=closedGroups(); c=c.includes(k)?c.filter(x=>x!==k):[...c,k]; try{ localStorage.setItem('teapot.closed',JSON.stringify(c)); }catch(e){} renderRail(); }
 function svcMatches(s,q){ if(!q) return true; q=q.toLowerCase();
-  return [s.name,s.detail,s.environment,...s.envs.map(e=>e.ssh||''),...s.envs.map(e=>e.db?e.db.addr+' '+e.db.user:''),...s.envs.flatMap(e=>e.hosts||[])].some(x=>(x||'').toLowerCase().includes(q)); }
+  return [s.name,s.detail,s.environment,...s.envs.map(e=>e.ssh||''),...s.envs.map(e=>e.db?e.db.addr+' '+e.db.user:''),...s.envs.map(e=>e.winrm?e.winrm.addr+' '+e.winrm.user:''),...s.envs.flatMap(e=>e.hosts||[])].some(x=>(x||'').toLowerCase().includes(q)); }
 function renderRail(){
   const closed=closedGroups(), q=(document.getElementById('q')||{}).value||'';
   const row=s=>`<div class="svc ${s.name===CUR?'on':''}" onclick="pick('${js(s.name)}')" title="${esc(s.detail||'')}"><span class="ico">${(KINDS.find(x=>x.k===s.kind)||KINDS.find(x=>x.k==='new')).ico}</span><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis">${esc(s.name)}${s.environment?`<span class="envpill">${esc(s.environment)}</span>`:''}${s.also_api?' <span class="mut" style="font-size:11px">+ API</span>':''}<span class="sub">${esc(s.detail||'')}</span></span><span class="x" title="delete service" style="color:var(--mut);padding:0 2px;font-size:11px" onclick="event.stopPropagation();delService('${js(s.name)}')">${XMARK}</span></div>`;
@@ -244,6 +246,9 @@ function renderHead(){
     const logins=s.envs.filter(e=>e.db), d=logins.length?logins[0].db:{};
     document.getElementById('svchead').innerHTML = `<span style="font-size:18px;font-weight:600">${esc(CUR)}</span>${s.environment?`<span class="envpill" style="font-size:11.5px;padding:1px 8px">${esc(s.environment)}</span>`:''} &nbsp;<span class="mut mono" style="font-size:12.5px">${esc(d.engine+'://'+d.addr+'/'+(d.database||''))}</span> <span class="mut" style="font-size:12.5px">· ${logins.length} login${logins.length===1?'':'s'}</span>`;
     return; }
+  if(s.kind==='winrm'){ const logins=s.envs.filter(e=>e.winrm), w=logins.length?logins[0].winrm:{};
+    document.getElementById('svchead').innerHTML = `<span style="font-size:18px;font-weight:600">${esc(CUR)}</span>${s.environment?`<span class="envpill" style="font-size:11.5px;padding:1px 8px">${esc(s.environment)}</span>`:''} &nbsp;<span class="mut mono" style="font-size:12.5px">${esc((w.http?'http://':'https://')+w.addr)}</span> <span class="mut" style="font-size:12.5px">· ${logins.length} login${logins.length===1?'':'s'}</span>`;
+    return; }
   document.getElementById('svchead').innerHTML = `<span style="font-size:18px;font-weight:600">${esc(CUR)}</span> &nbsp;<span class="mut" style="font-size:13px">${a}</span>`;
 }
 function renderBanner(){
@@ -253,10 +258,11 @@ function renderBanner(){
       parts.push(`<div class="item" data-f="secret|${esc(n.service)}|${esc(n.env)}|${esc(n.secret)}"><span><b>Enter the secret</b> <span class="mono">${esc(n.secret)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> — paste its value to unblock the agent.</span>${n.secret==='SSH_KEY'?`<textarea id="${id}" rows="3" placeholder="paste the private key (PEM)" style="flex:1;min-width:170px;font:12px monospace"></textarea>`:`<input id="${id}" type="password" placeholder="paste ${esc(n.secret)} value" style="flex:1;min-width:170px">`}<button class="go" onclick="saveNeed('${js(n.service)}','${js(n.env)}','${js(n.secret)}','${js(id)}')">Save &amp; resume</button><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'secret',service:'${js(n.service)}',env:'${js(n.env)}',secret:'${js(n.secret)}'})">Decline</button></div>`); }
     else if(n.kind==='ssh'){ parts.push(sshForm(n)); }
     else if(n.kind==='sql'){ parts.push(sqlForm(n)); }
+    else if(n.kind==='winrm'){ parts.push(winrmForm(n)); }
     else if(n.kind==='api'){ parts.push(apiForm(n)); }
     else if(n.kind==='host'){ parts.push(`<div class="item" data-f="host|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}"><span><b>Allow the host</b> <span class="mono">${esc(n.host)}</span> for <b>${esc(n.service)} / ${esc(n.env)}</b> so the agent may reach it.${(()=>{ const sv=svc(n.service), en=sv&&sv.envs.find(e=>e.name===n.env), all=en?en.secrets.map(x=>x.name):[]; const now=(n.secrets||[]); return now.length||all.length?`<br><span class="mut">This call sends: <b class="mono">${esc(now.join(', ')||'no secret')}</b>${all.length?` · once allowed, any secret of ${esc(n.env)} may be sent there: <span class="mono">${esc(all.join(', '))}</span>`:''}</span>`:''; })()}</span><button class="go" onclick="allow('${js(n.service)}','${js(n.env)}','${js(n.host)}')">Allow &amp; resume</button><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'host',service:'${js(n.service)}',env:'${js(n.env)}',host:'${js(n.host)}'})">Decline</button></div>`); }
   });
-  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'||p.method==='SQL'?` <span class="mono">${esc(p.code.replace(/^(ssh|sql): /,''))}</span>`:''} <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></span><button class="go" onclick="approve(${num(p.id)},'once')">Approve once</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button></div>`));
+  STATE.pendings.forEach(p=>parts.push(`<div class="item" data-f="approval|${esc(p.service)}|${esc(p.env)}|"><span><b>Approve the call</b> <span class="mono">${esc(p.method)} ${esc(p.host)}</span> in <b>${esc(p.service)} / ${esc(p.env)}</b>?${p.method==='SSH'||p.method==='SQL'||p.method==='WINRM'?` <span class="mono">${esc(p.code.replace(/^(ssh|sql|winrm): /,''))}</span>`:''} <span class="mut" data-exp="${esc(p.expires)}" style="white-space:nowrap;font-size:12px"></span></span><button class="go" onclick="approve(${num(p.id)},'once')">Approve once</button><button class="lt" onclick="deny(${num(p.id)})">Deny</button></div>`));
   // Rebuild only when the needs/approvals change (the 3 s poll must never reset a
   // form being filled in); if it must rebuild, carry over what was typed.
   const sig=JSON.stringify([STATE.needs,STATE.pendings,STATE.environments]);
@@ -268,6 +274,7 @@ function renderBanner(){
     for(const id in kept){ const f=document.getElementById(id); if(!f) continue; if('c' in kept[id]) f.checked=kept[id].c; else f.value=kept[id].v; }
     STATE.needs.filter(n=>n.kind==='api').forEach(n=>apiMode(niId(n.service,n.env,'api')));
     STATE.needs.filter(n=>n.kind==='sql').forEach(n=>sqlLogin(niId(n.service,n.env,'sql')));
+    STATE.needs.filter(n=>n.kind==='winrm').forEach(n=>winrmScheme(niId(n.service,n.env,'winrm'), true));
     el.querySelectorAll('[data-for-input]').forEach(b=>{ const h=document.getElementById(b.dataset.forInput); if(h) setPick(b.id,h.value); }); }
   applyFocus();
 }
@@ -568,6 +575,78 @@ function editSQLLogin(env){ const s=svc(CUR), e=s.envs.find(x=>x.name===env); if
 async function delSQLLogin(env,u){ if(!confirm('Remove login "'+u+'" from '+CUR+'? Its password and access level are deleted.')) return;
   try{ await api('POST','/api/sql/user-delete',{service:CUR,env}); }catch(e){ toast(e.message); return; } toast(u+' removed'); load(); }
 
+// ---- Windows (WinRM) setup form ------------------------------------------------
+// Connection → Login → Trust → Environment & access → Rules, like the SQL form.
+function winrmForm(n){
+  const mode=n.mode||'need', modal=mode!=='need', id=modal?'m-winrm':niId(n.service,n.env,'winrm'), w=n.winrm||{}, editing=mode==='edit';
+  const hp=splitHost(n.host||w.addr||''), http=!!w.http;
+  const curEnv=n.environment||(svc(n.service)||{}).environment||'';
+  if(!n.access && curEnv && !editing) n.access=envAccess(curEnv,'winrm');
+  const acc=n.access||'ask';
+  const title = mode==='need' ? `<b>Set up a Windows login</b> — the agent wants to run PowerShell on <span class="mono">${esc(n.host||n.service)}</span>${n.user?` as <span class="mono">${esc(n.user)}</span>`:''}. Teapot logs in for it; it never sees the password.`
+    : editing ? `<b>Edit login</b> <span class="mono">${esc(w.user)}</span> on <span class="mono">${esc(n.service)}</span> — leave the password empty to keep it.`
+    : mode==='add' ? `<b>Add a login</b> to <span class="mono">${esc(n.service)}</span> — each Windows account has its own password and access level.`
+    : '<b>New Windows server</b> — Teapot runs PowerShell over WinRM for the agent; the agent never sees the password.';
+  const opt=(vals,cur)=>vals.map(([v,l])=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(l)}</option>`).join('');
+  const row=(label,html,cls)=>`<span class="mut${cls?' '+cls:''}">${label}</span>${html}`;
+  return `<div class="item" data-f="winrm|${esc(n.service)}|${esc(n.env||'')}|${esc(n.host||'')}" data-mode="${mode}" data-env="${esc(editing?n.env:'')}" style="display:block">
+  <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="lt" title="Decline — the agent is told you refused and won't ask again for 30 minutes" onclick="dismissNeed({kind:'winrm',service:'${js(n.service)}',env:'${js(n.env||'')}',host:'${js(n.host||'')}'})">Decline</button>`:''}</div>
+  <div style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:7px 10px;align-items:center;max-width:680px">
+    <b style="grid-column:1/-1;margin-top:2px">Connection</b>
+    ${row('Name',`<input id="${id}-svc" value="${esc(n.service||'')}" placeholder="e.g. dc1" ${modal&&mode!=='new'?'readonly':''}>`)}
+    ${row('Server',`<span style="display:flex;gap:6px;align-items:center"><input id="${id}-host" value="${esc(hp.host)}" placeholder="host name or IP" style="flex:1;min-width:0" oninput="sqlCertReset('${js(id)}')"><select id="${id}-scheme" style="width:200px" onchange="winrmScheme('${js(id)}')">${opt([['https','HTTPS (5986)'],['http','HTTP (5985) — tunnel only']],http?'http':'https')}</select><span class="mut">port</span><input id="${id}-port" value="${esc(hp.port||(http?'5985':'5986'))}" style="width:62px" inputmode="numeric" oninput="sqlCertReset('${js(id)}')"></span>`)}
+    ${row('Through',`<select id="${id}-via" style="width:100%;min-width:0" onchange="sqlCertReset('${js(id)}')" title="Reach the server through an SSH server (a jump host). Required for HTTP. The agent never gets a tunnel or port."><option value="">— direct —</option>${viaOptions(n.via||'', {service:'', env:''})}</select>`)}
+    <b style="grid-column:1/-1;margin-top:6px">Login</b>
+    ${row('User',`<input id="${id}-user" value="${esc(n.user||w.user||'')}" placeholder="Administrator, CORP\\svc_ops or svc_ops@corp.local" ${editing?'readonly':''} autocomplete="off">`)}
+    ${row('Login with',`<select id="${id}-login">${opt([['','NTLM — local or domain account'],['basic','Basic — local account, HTTPS only']],w.login||'')}</select>`)}
+    ${row('Password',`<input id="${id}-pw" type="password" autocomplete="new-password" placeholder="${editing?'•••••••• saved — type to replace':''}">`)}
+    <span></span><span class="mut" style="font-size:12.5px">Give the agent an account with only the rights it needs — not an administrator, or a JEA-restricted account. Teapot's read/write check is a convenience on top of those rights, not a replacement.<br>Elevation: an administrator's WinRM session is already elevated, except for local admin accounts other than the built-in Administrator — Windows filters their token over the network (UAC remote restrictions) unless <span class="mono">LocalAccountTokenFilterPolicy</span> is set. Test connection shows <span class="mono">elevated: True/False</span>.</span>
+    <b style="grid-column:1/-1;margin-top:6px" class="winrm-tls">Trust</b>
+    ${row('Server certificate',`<span><button class="lt" onclick="winrmCert('${js(id)}')">Check certificate</button> <span id="${id}-certinfo" class="mut" style="font-size:12.5px">${w.cert_pin?`pinned <span class="mono">${esc(w.cert_pin.slice(0,16))}…</span>`:'not pinned — check it before saving'}</span><input type="hidden" id="${id}-pin" value="${esc(w.cert_pin||'')}"></span>`,'winrm-tls')}
+    <b style="grid-column:1/-1;margin-top:6px">Environment &amp; access</b>
+    ${row('Environment',`<select id="${id}-envsel" style="width:160px" onchange="winrmEnvPick('${js(id)}')"><option value="">— none —</option>${STATE.environments.map(e=>`<option ${e.name===curEnv?'selected':''}>${esc(e.name)}</option>`).join('')}</select>`)}
+    ${row('Agent may',`<span style="display:flex;align-items:center;gap:10px"><input type="hidden" id="${id}-acc" value="${esc(acc)}">${(()=>{ const pid=accPicker(acc, v=>{ const h=document.getElementById(id+'-acc'); h.value=v; h.dataset.touched=1; accDesc(id); }); return pid.replace('class="accbtn"','class="accbtn" data-for-input="'+id+'-acc"'); })()}<span class="mut" id="${id}-accdesc" style="font-size:12.5px">${esc((ACCESS.find(a=>a.v===acc)||{}).label||'')}</span></span>`)}
+    <b style="grid-column:1/-1;margin-top:6px">Rules</b>
+    ${row('Extra reads',`<textarea id="${id}-ro" rows="2" placeholder="one cmdlet per line, e.g. Show-Report (or Show- for every noun) — counted as reads" style="font:12px monospace">${esc((w.read_only||[]).join('\n'))}</textarea>`)}
+  </div>
+  <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="lt" onclick="winrmTest('${js(id)}')">Test connection</button><button class="go" id="${id}-save" onclick="winrmSave('${js(id)}')">${mode==='need'?'Save &amp; resume':'Save'}</button>${modal?'<button class="lt" onclick="closeModal()">Cancel</button>':''} <span id="${id}-msg" class="mut" style="font-size:12.5px"></span></div></div>`;
+}
+function winrmScheme(id, init){ const http=sqlEl(id,'scheme').value==='http', p=sqlEl(id,'port');
+  sqlItem(id).querySelectorAll('.winrm-tls').forEach(x=>{ x.style.display=http?'none':''; if(x.nextElementSibling && x.tagName!=='B') x.nextElementSibling.style.display=http?'none':''; });
+  if(init) return; // first render: keep the saved port, login and certificate pin
+  if(!p.value.trim() || ['5985','5986'].includes(p.value.trim())) p.value=http?'5985':'5986';
+  if(http) sqlEl(id,'login').value=''; sqlCertReset(id); }
+function winrmEnvPick(id){ const acc=sqlEl(id,'acc'), env=sqlEl(id,'envsel').value;
+  if(acc.dataset.touched || sqlItem(id).dataset.mode==='edit') return;
+  acc.value = env ? envAccess(env,'winrm') : 'ask'; const btn=document.querySelector(`[data-for-input="${id}-acc"]`); if(btn) setPick(btn.id, acc.value); accDesc(id); }
+function winrmBody(id){ const v=f=>sqlEl(id,f).value, it=sqlItem(id), via=viaOf(id);
+  return {service:v('svc').trim(), env:it.dataset.env||'', host:v('host').trim(), port:+v('port')||0, http:v('scheme')==='http',
+    user:v('user').trim(), login:v('login'), password:v('pw'), cert_pin:v('pin'), environment:v('envsel'), access:v('acc'),
+    read_only:v('ro').split('\n').map(s=>s.trim()).filter(Boolean), via_service:via?via.service:'', via_env:via?via.env:''}; }
+async function winrmCert(id){ const box=sqlEl(id,'certinfo'); box.textContent='connecting…';
+  let r; try{ r=await api('POST','/api/winrm/cert',winrmBody(id)); }catch(e){ box.textContent='could not get it'; sqlMsg(id,e.message.trim(),true); return; }
+  sqlEl(id,'pin').value=r.pin;
+  box.innerHTML=`<b>${esc(r.subject)}</b> · issued by ${esc(r.issuer)} · until ${esc(new Date(r.not_after).toLocaleDateString())}<br>SHA-256 <span class="mono" style="word-break:break-all">${esc(r.pin)}</span><br>Pinned: compare it with the server's certificate (Get-ChildItem Cert:\\LocalMachine\\My on the server), then Test connection.`; }
+async function winrmTest(id){ sqlMsg(id,'Connecting…');
+  try{ const r=await api('POST','/api/winrm/test',winrmBody(id)); sqlMsg(id,'✓ '+r.info); }catch(e){ sqlMsg(id,e.message.trim(),true); } }
+async function winrmSave(id){ const b=winrmBody(id), it=sqlItem(id), mode=it.dataset.mode;
+  if(!b.service){ sqlFieldBad(id,'svc'); sqlMsg(id,'Give the server a name (e.g. dc1).',true); return; }
+  if(!b.host){ sqlFieldBad(id,'host'); sqlMsg(id,'Enter the server\'s host name or IP.',true); return; }
+  if(!b.user){ sqlFieldBad(id,'user'); sqlMsg(id,'Enter the Windows account.',true); return; }
+  if(!b.http && !b.cert_pin){ sqlMsg(id,'Check the certificate first — Teapot pins it like an SSH host key.',true); return; }
+  const btn=sqlEl(id,'save'); btn.disabled=true; sqlMsg(id,'Saving…');
+  try{ await api('POST','/api/winrm/setup',b); }catch(e){ btn.disabled=false; sqlMsg(id,'Not saved: '+e.message.trim(),true); return; }
+  if(mode!=='need') closeModal();
+  CUR=b.service; toast(mode==='need'?b.service+' saved — the agent continues':b.service+' saved'); load(); }
+function openWinRM(n){ openModal(winrmForm(n)); winrmScheme('m-winrm', true); }
+function newWinRM(){ document.getElementById('newmenu').style.display='none'; openWinRM({mode:'new', service:''}); }
+function addWinRMLogin(){ const s=svc(CUR), e=s&&s.envs.find(x=>x.winrm);
+  openWinRM({mode:'add', service:CUR, environment:s&&s.environment, via:e?e.via:'', winrm:e?{addr:e.winrm.addr, http:e.winrm.http, cert_pin:e.winrm.cert_pin}:{}}); }
+function editWinRMLogin(env){ const s=svc(CUR), e=s.envs.find(x=>x.name===env); if(!e) return;
+  openWinRM({mode:'edit', service:CUR, env, winrm:e.winrm, access:e.access, environment:s.environment, via:e.via}); }
+async function delWinRMLogin(env,u){ if(!confirm('Remove login "'+u+'" from '+CUR+'? Its password and access level are deleted.')) return;
+  try{ await api('POST','/api/winrm/user-delete',{service:CUR,env}); }catch(e){ toast(e.message); return; } toast(u+' removed'); load(); }
+
 // ---- modal ----
 function openModal(html){ const m=document.getElementById('modal'); document.getElementById('modalbody').innerHTML=html; m.style.display='flex'; const i=m.querySelector('input:not([readonly]),select'); if(i) i.focus(); }
 function closeModal(){ document.getElementById('modal').style.display='none'; document.getElementById('modalbody').innerHTML=''; delete SSHKEYS['m-ssh']; }
@@ -590,20 +669,23 @@ async function newAPI(){ const n=document.getElementById('newapiname').value.tri
 // allowed host or a secret) — every API has every environment, so an empty one
 // doesn't count as "connected".
 function envUsage(name){ // name: current (saved) name
-  const ssh=STATE.services.filter(s=>s.kind==='ssh' && s.environment===name);
-  const apis=STATE.services.filter(s=>s.kind!=='ssh' && s.envs.some(e=>e.name===name && ((e.hosts||[]).length || (e.secrets||[]).length)));
-  return {ssh, apis};
+  const tagged=k=>STATE.services.filter(s=>s.kind===k && s.environment===name);
+  const ssh=tagged('ssh'), win=tagged('winrm'), sql=tagged('sql');
+  const apis=STATE.services.filter(s=>!['ssh','winrm','sql'].includes(s.kind) && s.envs.some(e=>e.name===name && ((e.hosts||[]).length || (e.secrets||[]).length)));
+  return {ssh, win, sql, apis};
 }
 let ENVDRAFT=[];
-const KIND_LABEL={ssh:'SSH servers', sql:'Databases', api:'APIs'};
+const KIND_LABEL={ssh:'SSH servers', winrm:'Windows servers', sql:'Databases', api:'APIs'};
 const LEVELS=ACCESS.map(a=>a.v);
 function openEnvs(){
   ENVDRAFT=STATE.environments.map(g=>({name:g.name, from:g.name, access:g.access||'', by_kind:Object.assign({},g.by_kind||{})}));
   openModal(`<div id="envmgr" style="display:block"></div>`); renderEnvMgr(); }
 function lvlPicker(val, fallbackLabel, fallbackLevel, onPick){ return accPicker(val, onPick, {label:fallbackLabel, level:fallbackLevel}); }
 function renderEnvMgr(){
-  const rows=ENVDRAFT.map((e,i)=>{ const u=e.from?envUsage(e.from):{ssh:[],apis:[]}, parts=[];
+  const rows=ENVDRAFT.map((e,i)=>{ const u=e.from?envUsage(e.from):{ssh:[],win:[],sql:[],apis:[]}, parts=[];
     if(u.ssh.length) parts.push(`<button class="usechip" title="${esc(u.ssh.map(s=>s.name).join(', '))}" onclick="envShow('${js(e.from)}')">SSH: ${u.ssh.length}</button>`);
+    if(u.win.length) parts.push(`<button class="usechip" title="${esc(u.win.map(s=>s.name).join(', '))}" onclick="envShow('${js(e.from)}')">Windows: ${u.win.length}</button>`);
+    if(u.sql.length) parts.push(`<button class="usechip" title="${esc(u.sql.map(s=>s.name).join(', '))}" onclick="envShow('${js(e.from)}')">DB: ${u.sql.length}</button>`);
     if(u.apis.length) parts.push(`<span class="usechip" title="${esc(u.apis.map(s=>s.name).join(', '))}">API: ${u.apis.length}</span>`);
     const base=e.access||builtinAccess(e.name);
     return `<tr><td><input value="${esc(e.name)}" style="width:110px;font-family:var(--mono,monospace);font-size:12.5px;padding:4px 7px" oninput="envRename(${i},this.value)" title="rename"> <span id="envhint-${i}">${envHint(e)}</span></td>
@@ -625,9 +707,10 @@ function envAdd(){ const i=document.getElementById('envnew'), v=i.value.trim(); 
   if(!/^[A-Za-z0-9_.-]{1,64}$/.test(v)){ envMsg('Use letters, digits, _ . - only.'); return; }
   if(!ENVDRAFT.some(e=>e.name===v)) ENVDRAFT.push({name:v, from:'', access:'', by_kind:{}}); renderEnvMgr(); document.getElementById('envnew').focus(); }
 function envMove(i,d){ const j=i+d; [ENVDRAFT[i],ENVDRAFT[j]]=[ENVDRAFT[j],ENVDRAFT[i]]; renderEnvMgr(); }
-function envDrop(i){ const e=ENVDRAFT[i], u=e.from?envUsage(e.from):{ssh:[],apis:[]};
+function envDrop(i){ const e=ENVDRAFT[i], u=e.from?envUsage(e.from):{ssh:[],win:[],sql:[],apis:[]};
   if(ENVDRAFT.length===1){ envMsg('Keep at least one environment.'); return; }
-  if((u.ssh.length||u.apis.length) && !confirm(`"${e.name}" is used by ${u.ssh.length} SSH server(s) and ${u.apis.length} API(s). Remove it from the list anyway? They keep their settings.`)) return;
+  const srv=u.ssh.length+u.win.length+u.sql.length;
+  if((srv||u.apis.length) && !confirm(`"${e.name}" is used by ${srv} server(s) and ${u.apis.length} API(s). Remove it from the list anyway? They keep their settings.`)) return;
   ENVDRAFT.splice(i,1); renderEnvMgr(); }
 function envShow(e){ closeModal(); const q=document.getElementById('q'); q.value=e; renderRail(); q.focus(); }
 async function saveEnvs(){
@@ -663,9 +746,19 @@ function renderUsers(){
       <td style="white-space:nowrap;text-align:right"><button class="lt" style="padding:4px 10px" onclick="editSQLLogin('${js(e.name)}')">Edit</button> <button class="eye" title="remove this login" onclick="delSQLLogin('${js(e.name)}','${js(d.user)}')">${XMARK}</button></td></tr>`; }).join('');
   const dbCard = (s.kind==='sql'||logins.length) ? `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="mut" style="flex:1">Database logins. Each has its own password and access level; passwords are never shown. Give the agent a login with only the permissions it needs.</span><button class="go" onclick="addSQLLogin()">+ Add login</button></div>
     <div class="tscroll"><table style="min-width:600px"><thead><tr><th></th><th>login</th><th>password</th><th>TLS</th><th>agent may</th><th></th></tr></thead><tbody>${dbRows}</tbody></table></div></div>` : '';
+  const wins=s.envs.filter(e=>e.winrm);
+  const winRows=wins.map(e=>{ const w=e.winrm;
+    const login = w.login==='basic' ? '<span class="mono" title="Basic over HTTPS — password never shown">•••••••• (Basic)</span>' : '<span class="mono" title="NTLM — password never shown">•••••••• (NTLM)</span>';
+    const trust = `<span class="mono" title="${esc(w.cert_pin||'')}">${w.http?'HTTP':'HTTPS'}${w.cert_pin?' · '+esc(w.cert_pin.slice(0,8))+'…':''}</span>${e.via?`<br><span class="mut" style="font-size:12px">through ${esc(e.via)}</span>`:''}`;
+    const sel=accPicker(e.access, v=>setAccess(e.name,v).then(load));
+    return `<tr class="${e.disabled?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${e.disabled?'':'checked'} title="turn this login on / off" onchange="toggleEnv('${js(e.name)}',this.checked)"></td>
+      <td><b>${esc(w.user)}</b><br><span class="mut mono" style="font-size:12px">${esc(w.addr)}</span></td><td>${login}</td><td>${trust}</td><td>${sel}</td>
+      <td style="white-space:nowrap;text-align:right"><button class="lt" style="padding:4px 10px" onclick="editWinRMLogin('${js(e.name)}')">Edit</button> <button class="eye" title="remove this login" onclick="delWinRMLogin('${js(e.name)}','${js(w.user)}')">${XMARK}</button></td></tr>`; }).join('');
+  const winCard = (s.kind==='winrm'||wins.length) ? `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="mut" style="flex:1">Windows logins. Each account has its own password and access level; passwords are never shown. Give the agent an account with only the rights it needs.</span><button class="go" onclick="addWinRMLogin()">+ Add login</button></div>
+    <div class="tscroll"><table style="min-width:600px"><thead><tr><th></th><th>account</th><th>password</th><th>trust</th><th>agent may</th><th></th></tr></thead><tbody>${winRows}</tbody></table></div></div>` : '';
   el.innerHTML=(users.length||s.kind==='ssh' ? `<div class="card"><div style="display:flex;align-items:center;gap:10px;margin-bottom:10px"><span class="mut" style="flex:1">Each user logs in with its own password or key and has its own access level. Passwords and keys are never shown.</span><button class="go" onclick="addSSHUser()">+ Add user</button></div>
     <div class="tscroll"><table style="min-width:600px"><thead><tr><th></th><th>user</th><th>login</th><th>env</th><th>agent may</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div>` : '')
-    + dbCard
+    + dbCard + winCard
     + (extra.length?`<div class="card"><div class="mut" style="margin-bottom:8px">Secrets stored for commands (used as <span class="mono">{{secret.NAME}}</span>; values never shown)</div>${extra.map(x=>`<span class="hostchip mono">${esc(x.user)} · ${esc(x.name)}<button class="hx" title="delete" onclick="delSSHSecret('${js(x.env)}','${js(x.name)}')">${XMARK}</button></span>`).join(' ')}</div>`:'');
 }
 function editSSHUser(env){ const s=svc(CUR), e=s.envs.find(x=>x.name===env); if(!e) return;
@@ -685,7 +778,7 @@ function applyFocus(){
   focusDone=true;
 }
 // SSH servers: Users / Activity / Approvals. APIs: Secrets / Access & domains / Activity / Approvals.
-function tabsFor(s){ return s&&(s.kind==='ssh'||s.kind==='sql') ? ['users','activity','approvals'] : ['secrets','access','activity','approvals']; }
+function tabsFor(s){ return s&&(s.kind==='ssh'||s.kind==='sql'||s.kind==='winrm') ? ['users','activity','approvals'] : ['secrets','access','activity','approvals']; }
 function renderTab(){
   const s=svc(CUR), allowed=tabsFor(s);
   if(!allowed.includes(TABNAME)) TABNAME=allowed[0];
@@ -839,7 +932,7 @@ function drawApHist(){
   if(!rows.length){ box.innerHTML=`<div class="mut" style="padding:8px 2px">${APHIST.length?'Nothing matches.':'No decisions yet.'}</div>`; return; }
   box.innerHTML=`<table><thead><tr><th>When</th><th>Request</th><th>User / env</th><th>Decision</th><th></th></tr></thead><tbody>${rows.map(r=>`<tr>
     <td class="mut" style="white-space:nowrap">${r.at&&!r.at.startsWith('0001')?esc(new Date(r.at).toLocaleString()):'earlier'}</td>
-    <td class="mono" style="word-break:break-all">${esc(r.kind==='ssh'||r.kind==='sql'?r.action.replace(/^(ssh|sql): /,''):r.action)}</td>
+    <td class="mono" style="word-break:break-all">${esc(r.kind==='ssh'||r.kind==='sql'||r.kind==='winrm'?r.action.replace(/^(ssh|sql|winrm): /,''):r.action)}</td>
     <td>${esc(r.env)}</td><td>${apBadge(r)}</td>
     <td style="white-space:nowrap">${r.active?`<button class="lt" onclick="disableAlways('${js(r.key)}')">Disable</button>`:''}</td></tr>`).join('')}</tbody></table>`;
 }
