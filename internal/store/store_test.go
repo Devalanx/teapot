@@ -237,3 +237,48 @@ func TestEnvWinRMJSON(t *testing.T) {
 		t.Fatal("HasEndpoint")
 	}
 }
+
+// AC-49: an env without API settings round-trips unchanged; API settings and the
+// new injection fields persist.
+func TestEnvAPIJSON(t *testing.T) {
+	old := []byte(`{"name":"prod","hosts":["api.x"],"access":1}`)
+	var e Env
+	if err := json.Unmarshal(old, &e); err != nil || e.API != nil {
+		t.Fatalf("%+v %v", e, err)
+	}
+	if b, _ := json.Marshal(e); strings.Contains(string(b), `"api"`) {
+		t.Fatalf("an env without API settings must not write them: %s", b)
+	}
+	e.API = &APIOptions{Pins: map[string]string{"api.x": strings.Repeat("ab", 32)}, ClientCert: true,
+		Via: &ViaRef{Service: "bastion", Env: "ops"}, ReadPaths: []string{"/search"}, GraphQLPaths: []string{"/gql"}}
+	b, _ := json.Marshal(e)
+	var back Env
+	if err := json.Unmarshal(b, &back); err != nil || back.API == nil || back.API.Pins["api.x"] == "" || !back.API.ClientCert ||
+		back.API.Via.Env != "ops" || back.API.ReadPaths[0] != "/search" || back.API.GraphQLPaths[0] != "/gql" {
+		t.Fatalf("%s → %+v", b, back.API)
+	}
+	in := Injection{Mode: "oauth2_cc", Key: "cid", Secret: "OAUTH_CLIENT_SECRET", TokenURL: "https://login.x/token", Scope: "read", ClientAuth: "basic"}
+	b, _ = json.Marshal(in)
+	var inBack Injection
+	if json.Unmarshal(b, &inBack) != nil || inBack != in {
+		t.Fatalf("%s", b)
+	}
+}
+
+// GetEnv hands out a copy: changing the returned API settings doesn't touch the store.
+func TestGetEnvCopiesAPI(t *testing.T) {
+	m := NewMemory()
+	_, _ = m.UpsertService("api")
+	if err := m.UpsertEnv("api", Env{Name: "prod", Hosts: []string{"api.x"},
+		API: &APIOptions{Pins: map[string]string{"api.x": "p"}, ReadPaths: []string{"/a"}, Via: &ViaRef{Service: "b", Env: "o"}}}); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := m.GetEnv("api", "prod")
+	got.API.Pins["api.x"] = "changed"
+	got.API.ReadPaths[0] = "/changed"
+	got.API.Via.Env = "changed"
+	again, _ := m.GetEnv("api", "prod")
+	if again.API.Pins["api.x"] != "p" || again.API.ReadPaths[0] != "/a" || again.API.Via.Env != "o" {
+		t.Fatalf("store changed through a copy: %+v", again.API)
+	}
+}
