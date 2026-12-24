@@ -22,13 +22,16 @@ import (
 // APISetup is the human's answer to an "api" need, or an edit of an API env
 // (console form). Blank secret fields keep the saved values.
 type APISetup struct {
-	Service, Env string
-	Host         string // the API's host: added to the allowlist
-	BaseURL      string // Test connection's GET (default https://Host/)
-	Mode         string // none | bearer | basic | header | query | oauth2_cc | sigv4
-	Key          string // header or query name, basic username, OAuth2 client id
-	Secret       string // the secret's name (default per mode)
-	Value        string // the secret (sigv4: the secret access key)
+	// ForService/ForEnv name the request being answered; Service/Env are where the
+	// user chose to put the API (blank = the same). The waiting call moves there.
+	ForService, ForEnv string
+	Service, Env       string
+	Host               string // the API's host: added to the allowlist
+	BaseURL            string // Test connection's GET (default https://Host/)
+	Mode               string // none | bearer | basic | header | query | oauth2_cc | sigv4
+	Key                string // header or query name, basic username, OAuth2 client id
+	Secret             string // the secret's name (default per mode)
+	Value              string // the secret (sigv4: the secret access key)
 
 	TokenURL, Scope, ClientAuth string // oauth2_cc
 	Region, AWSService          string // sigv4
@@ -46,11 +49,11 @@ type APISetup struct {
 	keepAPI bool // SetupAPI: leave the env's HTTP settings as they are
 }
 
-// SetupAPI answers an "api" need in one step (host, auth, token, access). Kept
-// for callers of the short form; it leaves the env's HTTP settings alone.
-func (e *Engine) SetupAPI(service, env, host, mode, key, secret, value, access string) error {
-	return e.SetupAPIWith(APISetup{Service: service, Env: env, Host: host, Mode: mode, Key: key, Secret: secret,
-		Value: value, Access: access, keepAPI: true})
+// SetupAPI answers an "api" need in one step (name, env, host, auth, token,
+// access). It leaves the env's HTTP settings alone; the full form is SetupAPIWith.
+func (e *Engine) SetupAPI(a APISetup) error {
+	a.keepAPI = true
+	return e.SetupAPIWith(a)
 }
 
 // apiSecretName refuses a name that is never sent to an API.
@@ -220,8 +223,21 @@ func (e *Engine) apiMissing(s APISetup, in *store.Injection, vals map[string]str
 // the service's auth, its secrets, the env's HTTP settings and access. The
 // agent's waiting call then goes on.
 func (e *Engine) SetupAPIWith(s APISetup) error {
-	if strings.TrimSpace(s.Service) == "" || strings.TrimSpace(s.Env) == "" {
+	s.Service, s.Env, s.Host = strings.TrimSpace(s.Service), strings.TrimSpace(s.Env), strings.TrimSpace(s.Host)
+	if s.Service == "" {
+		s.Service = s.ForService
+	}
+	if s.Env == "" {
+		s.Env = s.ForEnv
+	}
+	if s.ForService == "" && s.ForEnv == "" { // an edit, or a caller answering its own need
+		s.ForService, s.ForEnv = s.Service, s.Env
+	}
+	if s.Service == "" || s.Env == "" {
 		return errors.New("service and environment are required")
+	}
+	if err := store.CheckName("environment", s.Env); err != nil {
+		return err
 	}
 	in, api, err := e.apiConfig(&s)
 	if err != nil {
@@ -284,9 +300,14 @@ func (e *Engine) SetupAPIWith(s APISetup) error {
 	e.needMu.Lock()
 	out := e.needs[:0]
 	for _, x := range e.needs {
-		if !(x.Kind == "api" && x.Service == s.Service && x.Env == s.Env) {
-			out = append(out, x)
+		if x.Kind == "api" && x.Service == s.ForService && x.Env == s.ForEnv {
+			if e.apiAnswers == nil {
+				e.apiAnswers = map[string][2]string{}
+			}
+			e.apiAnswers[needKey(x)] = [2]string{s.Service, s.Env} // the waiting call moves here
+			continue
 		}
+		out = append(out, x)
 	}
 	e.needs = out
 	e.needMu.Unlock()

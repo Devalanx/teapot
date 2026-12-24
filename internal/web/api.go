@@ -104,6 +104,8 @@ type engineNeed struct {
 	Engine   string `json:"engine,omitempty"`
 	Database string `json:"database,omitempty"`
 	User     string `json:"user,omitempty"`
+	// Auth: for an "api" need, the method the setup form preselects.
+	Auth *engine.AuthGuess `json:"auth,omitempty"`
 }
 
 func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {

@@ -64,6 +64,8 @@ type Need struct {
 	Engine   string `json:"engine,omitempty"`
 	Database string `json:"database,omitempty"`
 	User     string `json:"user,omitempty"`
+	// Auth: for an "api" need, the auth method Teapot preselects in the form.
+	Auth *AuthGuess `json:"auth,omitempty"`
 }
 
 // Engine ties the collaborators together.
@@ -83,9 +85,10 @@ type Engine struct {
 	resMu   sync.Mutex
 	results map[string]result // paged outputs, see results.go
 
-	needMu   sync.Mutex
-	needs    []Need
-	declined map[string]time.Time // need key → until when the user's "no" stands
+	needMu     sync.Mutex
+	needs      []Need
+	declined   map[string]time.Time // need key → until when the user's "no" stands
+	apiAnswers map[string][2]string // api need key → service/env the user set it up as
 
 	pendMu     sync.Mutex
 	pendings   []Pending
@@ -469,6 +472,15 @@ func (e *Engine) SetAuth(service, mode, key, secret string) error {
 	return e.store.SetServiceAuth(service, &store.Injection{Mode: mode, Key: key, Secret: secret})
 }
 
+// takeAPIAnswer returns (once) where the user put the API an "api" need asked for.
+func (e *Engine) takeAPIAnswer(n Need) ([2]string, bool) {
+	e.needMu.Lock()
+	defer e.needMu.Unlock()
+	to, ok := e.apiAnswers[needKey(n)]
+	delete(e.apiAnswers, needKey(n))
+	return to, ok
+}
+
 // ClearAuth removes a service's default auth.
 func (e *Engine) ClearAuth(service string) error { return e.store.SetServiceAuth(service, nil) }
 
@@ -533,6 +545,9 @@ type CallRequest struct {
 	Headers    map[string]string
 	Body       string
 	Injections []store.Injection
+	// AuthHint is the agent's note on how a NEW API authenticates (bearer, basic,
+	// header:<name>, query:<param>, none): it preselects the method in the setup form.
+	AuthHint string
 	// IsAuth marks this request as the service's token-minting auth call: Teapot runs
 	// it, captures the token from the response (TokenField / ExpiresField, defaulting
 	// to access_token / expires_in), stores it write-only, remembers this request as
@@ -567,9 +582,13 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 		defer cancel()
 	}
 	r.Injections = append([]store.Injection(nil), r.Injections...) // callOnce may append; don't touch the caller's slice
+	moved := ""                                                    // the user set the API up under another name/env than the agent asked for
 	for {
 		res, needs, err := e.callOnce(ctx, r)
 		if err != nil || len(needs) == 0 {
+			if res != nil && moved != "" {
+				res.Message = strings.TrimSpace(moved + " " + res.Message)
+			}
 			return res, err
 		}
 		pending := func() bool {
@@ -593,7 +612,15 @@ func (e *Engine) Call(ctx context.Context, r CallRequest) (*CallResult, error) {
 					Message: declinedMsg(what + " for " + r.Service + "/" + r.Env)}, false), nil
 			}
 		}
-		// answered: run again with what the human set up
+		for _, n := range needs { // answered: run again with what the human set up
+			if n.Kind != "api" {
+				continue
+			}
+			if to, ok := e.takeAPIAnswer(n); ok && (to[0] != r.Service || to[1] != r.Env) {
+				r.Service, r.Env = to[0], to[1]
+				moved = fmt.Sprintf("The user set this API up as service %q, env %q — use those from now on.", r.Service, r.Env)
+			}
+		}
 	}
 }
 
@@ -629,7 +656,7 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	}
 	svc, _ := e.store.GetService(r.Service)
 	env, ok := e.store.GetEnv(r.Service, r.Env)
-	if !ok {
+	if !ok && !unconfigured(svc, env, r) {
 		return nil, nil, fmt.Errorf("environment %q not found for service %q", r.Env, r.Service)
 	}
 	if env.Disabled {
@@ -666,7 +693,8 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 	// A new API: nothing says where it lives or how it authenticates. Teapot's window
 	// asks the human for both (host, auth, token) and the call waits.
 	if unconfigured(svc, env, r) && !r.IsAuth {
-		n := Need{Kind: "api", Service: r.Service, Env: r.Env, Host: host, Code: r.Code}
+		g := guessAuth(r, host)
+		n := Need{Kind: "api", Service: r.Service, Env: r.Env, Host: host, Code: r.Code, Auth: &g}
 		if e.Declined(n) {
 			return e.deny(r, declinedMsg("API "+host+" for "+r.Service+"/"+r.Env)), nil, nil
 		}

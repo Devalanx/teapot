@@ -12,6 +12,8 @@ import (
 // form older consoles post (service, env, host, mode, key, secret, value,
 // access) decodes too.
 type apiForm struct {
+	ForService   string   `json:"for_service"` // the waiting call's service/env (a need)
+	ForEnv       string   `json:"for_env"`
 	Service      string   `json:"service"`
 	Env          string   `json:"env"`
 	Host         string   `json:"host"`
@@ -40,7 +42,7 @@ type apiForm struct {
 }
 
 func (f apiForm) setup() engine.APISetup {
-	return engine.APISetup{Service: f.Service, Env: f.Env, Host: f.Host, BaseURL: f.BaseURL, Mode: f.Mode, Key: f.Key,
+	return engine.APISetup{ForService: f.ForService, ForEnv: f.ForEnv, Service: f.Service, Env: f.Env, Host: f.Host, BaseURL: f.BaseURL, Mode: f.Mode, Key: f.Key,
 		Secret: f.Secret, Value: f.Value, TokenURL: f.TokenURL, Scope: f.Scope, ClientAuth: f.ClientAuth, Region: f.Region,
 		AWSService: f.AWSService, AccessKeyID: f.AccessKeyID, SessionToken: f.SessionToken, ClientCert: f.ClientCert,
 		CertPEM: f.CertPEM, KeyPEM: f.KeyPEM, CA: f.CA, CertPin: f.CertPin, ViaService: f.ViaService, ViaEnv: f.ViaEnv,

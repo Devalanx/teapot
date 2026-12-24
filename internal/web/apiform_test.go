@@ -62,3 +62,15 @@ func TestAPIFormEndpoints(t *testing.T) {
 		t.Fatalf("%d %v", code, out)
 	}
 }
+
+// The need form posts the waiting call's service/env next to where the user puts
+// the API, so the engine can move the call there.
+func TestAPIFormCarriesRedirect(t *testing.T) {
+	var f apiForm
+	if err := json.Unmarshal([]byte(`{"for_service":"thing","for_env":"production","service":"acme","env":"prod","host":"h"}`), &f); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.setup(); s.ForService != "thing" || s.ForEnv != "production" || s.Service != "acme" || s.Env != "prod" {
+		t.Fatalf("%+v", s)
+	}
+}
