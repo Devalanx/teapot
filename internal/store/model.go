@@ -27,6 +27,7 @@ type Env struct {
 	Access   policy.Access `json:"access"`
 	Disabled bool          `json:"disabled,omitempty"` // a disabled env rejects all agent calls
 	SSH      *SSHEndpoint  `json:"ssh,omitempty"`      // set = this env is an SSH target
+	DB       *DBEndpoint   `json:"db,omitempty"`       // set = this env is a database login
 }
 
 // SSHEndpoint makes an env an SSH target. HostKey is the human-confirmed pinned
@@ -50,6 +51,23 @@ type ViaRef struct {
 }
 
 func (v ViaRef) String() string { return v.Service + "/" + v.Env }
+
+// DBEndpoint makes an env a database login (one user on one database). The
+// password or client certificate lives in the vault (DB_PASSWORD, DB_CLIENT_CERT,
+// DB_CLIENT_KEY). CertPin is the SHA-256 (hex) of the server's TLS leaf
+// certificate; CA is an optional PEM to verify the chain. Both are public.
+type DBEndpoint struct {
+	Engine   string   `json:"engine"` // postgres | mysql | sqlserver
+	Addr     string   `json:"addr"`   // host:port
+	Database string   `json:"database,omitempty"`
+	User     string   `json:"user"`
+	Login    string   `json:"login,omitempty"` // "" password | cert | windows
+	TLS      string   `json:"tls"`             // disable | require | verify-ca | verify-full
+	CertPin  string   `json:"cert_pin,omitempty"`
+	CA       string   `json:"ca,omitempty"`
+	ReadOnly []string `json:"read_only,omitempty"` // extra read statements (leading words)
+	Via      *ViaRef  `json:"via,omitempty"`
+}
 
 // Service is an API the agent calls, with one or more environments. Auth is the
 // service's default credential SHAPE (mode + slot + secret NAME), configured once by
