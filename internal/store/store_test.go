@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -152,5 +153,46 @@ func TestEnvViaJSON(t *testing.T) {
 	got.SSH.Via.Service = "changed"
 	if again, _ := m.GetEnv("app", "deploy"); again.SSH.Via.Service != "bastion" {
 		t.Fatal("a returned env shares Via with the store")
+	}
+}
+
+// AC-49: a store.json from the current release (no "db") loads; a DB endpoint round-trips.
+func TestEnvDBJSON(t *testing.T) {
+	var old Env
+	if err := json.Unmarshal([]byte(`{"name":"prod","hosts":[]}`), &old); err != nil || old.DB != nil {
+		t.Fatalf("old env: %+v %v", old, err)
+	}
+	in := Env{Name: "app_ro", Hosts: []string{}, DB: &DBEndpoint{Engine: "postgres", Addr: "db:5432", Database: "shop", User: "app_ro",
+		TLS: "verify-full", CertPin: "ab", ReadOnly: []string{"CALL r"}, Via: &ViaRef{Service: "bastion", Env: "ops"}}}
+	b, _ := json.Marshal(in)
+	var out Env
+	if err := json.Unmarshal(b, &out); err != nil || out.DB == nil || *out.DB.Via != *in.DB.Via || out.DB.ReadOnly[0] != "CALL r" {
+		t.Fatalf("round trip: %s → %+v", b, out.DB)
+	}
+}
+
+// AC-51: one endpoint kind per env; the store hands out copies.
+func TestUpsertEnvOneKind(t *testing.T) {
+	m := NewMemory()
+	err := m.UpsertEnv("x", Env{Name: "e", SSH: &SSHEndpoint{Addr: "h", User: "u"}, DB: &DBEndpoint{Engine: "postgres", Addr: "h:5432", User: "u"}})
+	if err == nil || !strings.Contains(err.Error(), "one kind of endpoint") {
+		t.Fatalf("two kinds must be refused: %v", err)
+	}
+	db := &DBEndpoint{Engine: "postgres", Addr: "h:5432", User: "u", Via: &ViaRef{Service: "b", Env: "o"}}
+	if err := m.UpsertEnv("x", Env{Name: "e", DB: db}); err != nil {
+		t.Fatal(err)
+	}
+	db.Via.Env = "changed"
+	got, _ := m.GetEnv("x", "e")
+	got.DB.ReadOnly = append(got.DB.ReadOnly, "X")
+	got.DB.Via.Env = "changed too"
+	again, _ := m.GetEnv("x", "e")
+	if again.DB.Via.Env != "o" || len(again.DB.ReadOnly) != 0 {
+		t.Fatalf("store shares the endpoint: %+v", again.DB)
+	}
+	s, _ := m.GetService("x")
+	s.Envs["e"].DB.Via.Env = "via clone"
+	if again, _ = m.GetEnv("x", "e"); again.DB.Via.Env != "o" {
+		t.Fatal("GetService shares the endpoint")
 	}
 }

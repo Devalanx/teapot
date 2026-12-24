@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"sync"
@@ -139,6 +140,9 @@ func (m *Memory) ListServices() []*Service {
 }
 
 func (m *Memory) UpsertEnv(service string, env Env) error {
+	if env.SSH != nil && env.DB != nil {
+		return fmt.Errorf("environment %q: an environment holds one kind of endpoint (SSH or database), not both", env.Name)
+	}
 	if err := CheckName("environment", env.Name); err != nil {
 		return err
 	}
@@ -160,7 +164,7 @@ func (m *Memory) UpsertEnv(service string, env Env) error {
 	if env.Hosts == nil {
 		env.Hosts = []string{}
 	}
-	env.SSH = copySSH(env.SSH) // the caller keeps its own copy
+	env.SSH, env.DB = copySSH(env.SSH), copyDB(env.DB) // the caller keeps its own copy
 	s.Envs[env.Name] = env
 	return nil
 }
@@ -351,7 +355,7 @@ func (m *Memory) GetEnv(service, env string) (Env, bool) {
 		return Env{}, false
 	}
 	e, ok := s.Envs[env]
-	e.SSH = copySSH(e.SSH) // don't hand out a pointer into the store
+	e.SSH, e.DB = copySSH(e.SSH), copyDB(e.DB) // don't hand out a pointer into the store
 	return e, ok
 }
 
@@ -367,6 +371,20 @@ func copySSH(p *SSHEndpoint) *SSHEndpoint {
 		ssh.Via = &via
 	}
 	return &ssh
+}
+
+// copyDB deep-copies a DB endpoint, like copySSH.
+func copyDB(p *DBEndpoint) *DBEndpoint {
+	if p == nil {
+		return nil
+	}
+	db := *p
+	db.ReadOnly = append([]string(nil), db.ReadOnly...)
+	if db.Via != nil {
+		via := *db.Via
+		db.Via = &via
+	}
+	return &db
 }
 
 func (m *Memory) AppendActivity(a Activity) (int64, error) {
@@ -439,7 +457,7 @@ func cloneService(s *Service) *Service {
 	for k, v := range s.Envs {
 		hosts := append([]string(nil), v.Hosts...)
 		v.Hosts = hosts
-		v.SSH = copySSH(v.SSH)
+		v.SSH, v.DB = copySSH(v.SSH), copyDB(v.DB)
 		cp.Envs[k] = v
 	}
 	return cp

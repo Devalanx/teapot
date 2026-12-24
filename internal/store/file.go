@@ -2,12 +2,17 @@ package store
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"time"
 
 	"github.com/elitesoft/teapot/internal/flock"
 )
+
+// BackupTag names the copy of store.json kept for rolling back to an older
+// release, which would drop fields it doesn't know (db, via) on its next save.
+const BackupTag = "phase1"
 
 // snapshot is the serializable form of the whole store.
 type snapshot struct {
@@ -85,6 +90,14 @@ type fileStamp struct {
 
 // OpenFile loads the store at path (an absent file starts empty).
 func OpenFile(path string) (*File, error) {
+	if b, err := os.ReadFile(path); err == nil {
+		bak := path + ".bak-" + BackupTag
+		if _, err := os.Stat(bak); os.IsNotExist(err) {
+			if err := os.WriteFile(bak, b, 0o600); err != nil {
+				return nil, fmt.Errorf("keep rollback copy: %w", err)
+			}
+		}
+	}
 	f := &File{Memory: NewMemory(), path: path}
 	if err := f.reload(true); err != nil {
 		return nil, err
