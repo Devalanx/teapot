@@ -820,32 +820,79 @@ async function unsetCell(name,env){ try{ await api('POST','/api/secret-unset',{s
 async function deleteSecretRow(name){ try{ await api('POST','/api/secret-delete',{service:CUR,name}); }catch(e){ toast(e.message); return; } if(EXTRA[CUR]) EXTRA[CUR]=EXTRA[CUR].filter(n=>n!==name); Object.keys(REVEALED).forEach(k=>{ if(k.endsWith('|'+name)) delete REVEALED[k]; }); toast(name+' deleted'); load(); }
 async function removeHost(env,host){ try{ await api('POST','/api/remove-host',{service:CUR,env,host}); }catch(e){ toast(e.message); return; } toast('removed '+host); load(); }
 async function saveNeed(s,e,n,id){ const v=document.getElementById(id).value; if(!v)return; await api('POST','/api/secret',{service:s,env:e,name:n,value:v}); toast(n+' saved — the agent can retry'); load(); }
-// New API: one form for where it lives, how it authenticates, and the token.
-function apiForm(n){ const id=niId(n.service,n.env,'api'), acc=envAccess(n.env,'api');
-  const opt=(v,t,sel)=>`<option value="${esc(v)}"${sel?' selected':''}>${esc(t)}</option>`;
-  return `<div class="item" data-f="api|${esc(n.service)}|${esc(n.env)}|${esc(n.host)}" style="flex-wrap:wrap;align-items:flex-start">
-  <div style="flex-basis:100%;display:flex;gap:10px"><span style="flex:1"><b>Add the API</b> <span class="mono">${esc(n.host)}</span> as <b>${esc(n.service)} / ${esc(n.env)}</b> — the agent's call waits. Teapot adds the token to each request; the agent never sees it.</span><button class="lt" title="Refuse — the agent is told you declined and won't ask again for 30 minutes" onclick="dismissNeed({kind:'api',service:'${js(n.service)}',env:'${js(n.env)}',host:'${js(n.host)}'})">Decline</button></div>
-  <div style="display:grid;grid-template-columns:auto 1fr;gap:6px 10px;align-items:center;flex:1;min-width:260px;max-width:560px">
-    <label for="${id}-host">Host</label><input id="${id}-host" class="mono" value="${esc(n.host)}" title="the only host the token may be sent to (*.example.com allows subdomains)">
-    <label for="${id}-mode">Auth</label><select id="${id}-mode" onchange="apiMode('${js(id)}')">${opt('bearer','Bearer token (Authorization: Bearer …)',1)}${opt('basic','Basic auth')}${opt('header','Custom header (e.g. X-API-Key)')}${opt('query','Query parameter (e.g. ?api_key=…)')}${opt('none','No auth')}</select>
-    <label for="${id}-key" id="${id}-keyl">Name</label><input id="${id}-key" class="mono">
-    <label for="${id}-val" id="${id}-vall">Token</label><input id="${id}-val" type="password" autocomplete="off" placeholder="paste the token">
-    <label for="${id}-sec" id="${id}-secl">Saved as</label><input id="${id}-sec" class="mono" value="API_TOKEN" title="the secret's name — the agent sees only this">
-    <label for="${id}-acc">Access</label><select id="${id}-acc">${ACCESS.map(a=>opt(a.v,a.name+' — '+a.label,a.v===acc)).join('')}</select>
+// ---- API setup form ------------------------------------------------------------
+// Connection → Login → Trust → Access → Rules, like the SQL and Windows forms.
+function apiForm(n){
+  const mode=n.mode||'need', modal=mode!=='need', id=modal?'m-api':niId(n.service,n.env,'api'), a=n.auth||{}, o=n.api||{}, editing=mode==='edit';
+  const acc=n.access||envAccess(n.env,'api'), host=n.host||'', m0=a.mode||(editing?'none':'bearer'), m=(m0==='none'&&o.client_cert)?'mtls':m0;
+  const opt=(vals,cur)=>vals.map(([v,l])=>`<option value="${esc(v)}" ${v===cur?'selected':''}>${esc(l)}</option>`).join('');
+  const row=(label,html,cls)=>`<span class="mut${cls?' '+cls:''}">${label}</span>${html}`;
+  const saved=editing?'•••••••• saved — type to replace':'', pin=(o.pins||{})[host]||'';
+  const title = mode==='need' ? `<b>Add the API</b> <span class="mono">${esc(host)}</span> as <b>${esc(n.service)} / ${esc(n.env)}</b> — the agent's call waits. Teapot adds the credential to each request; the agent never sees it.`
+    : `<b>API settings</b> for <b>${esc(n.service)} / ${esc(n.env)}</b> — leave secret fields empty to keep them. The login is the service's: it applies to all its environments.`;
+  return `<div class="item" data-f="api|${esc(n.service)}|${esc(n.env)}|${esc(host)}" data-mode="${mode}" data-svc="${esc(n.service)}" data-env="${esc(n.env)}" style="display:block">
+  <div style="margin-bottom:10px;display:flex;gap:10px;align-items:flex-start"><span style="flex:1">${title}</span>${mode==='need'?`<button class="lt" title="Decline — the agent is told you refused and won't ask again for 30 minutes" onclick="dismissNeed({kind:'api',service:'${js(n.service)}',env:'${js(n.env)}',host:'${js(host)}'})">Decline</button>`:''}</div>
+  <div style="display:grid;grid-template-columns:130px minmax(0,1fr);gap:7px 10px;align-items:center;max-width:680px">
+    <b style="grid-column:1/-1">Connection</b>
+    ${row('Host',`<input id="${id}-host" class="mono" value="${esc(host)}" title="the API's host: the only one a credential may be sent to" oninput="sqlCertReset('${js(id)}')">`)}
+    ${row('Base URL',`<input id="${id}-base" class="mono" value="${esc(host?'https://'+host+'/':'')}" placeholder="https://api.example.com/v1/me — Test connection GETs it">`)}
+    ${row('Through',`<select id="${id}-via" style="width:100%;min-width:0" onchange="sqlCertReset('${js(id)}')" title="Reach the API through an SSH server (a jump host). The agent never gets a tunnel."><option value="">— direct —</option>${viaOptions(n.via||'', {service:'', env:''})}</select>`)}
+    <b style="grid-column:1/-1;margin-top:6px">Login</b>
+    ${row('Auth',`<select id="${id}-mode" onchange="apiMode('${js(id)}')">${opt([['bearer','Bearer token'],['basic','Basic auth'],['header','Custom header (e.g. X-API-Key)'],['query','Query parameter (e.g. ?api_key=…)'],['oauth2_cc','OAuth2 client credentials'],['sigv4','AWS Signature V4'],['mtls','Client certificate only (mTLS)'],['none','No auth']],m)}</select>`)}
+    ${row(`<span id="${id}-keyl">Name</span>`,`<input id="${id}-key" class="mono" value="${esc(a.key||'')}">`,'api-key')}
+    ${row('Token URL',`<input id="${id}-turl" class="mono" value="${esc(a.token_url||'')}" placeholder="https://login.example.com/oauth2/token — its host is allowed too">`,'api-oauth')}
+    ${row('Scope',`<input id="${id}-scope" value="${esc(a.scope||'')}" placeholder="optional, e.g. read write">`,'api-oauth')}
+    ${row('Client auth',`<select id="${id}-cauth">${opt([['','In the form body'],['basic','HTTP Basic']],a.client_auth||'')}</select>`,'api-oauth')}
+    ${row('Region',`<input id="${id}-region" value="${esc(a.region||'')}" placeholder="us-east-1">`,'api-aws')}
+    ${row('AWS service',`<input id="${id}-awssvc" value="${esc(a.aws_service||'')}" placeholder="execute-api, s3, es…">`,'api-aws')}
+    ${row('Access key id',`<input id="${id}-akid" class="mono" autocomplete="off" placeholder="${saved||'AKIA…'}">`,'api-aws')}
+    ${row(`<span id="${id}-vall">Token</span>`,`<input id="${id}-val" type="password" autocomplete="new-password" placeholder="${saved}">`,'api-val')}
+    ${row('Session token',`<input id="${id}-stok" type="password" autocomplete="new-password" placeholder="optional (temporary credentials)">`,'api-aws')}
+    ${row('Saved as',`<input id="${id}-sec" class="mono" value="${esc(a.mode!=='sigv4'&&a.secret?a.secret:'')}" title="the secret's name — the agent sees only this">`,'api-sec')}
+    <b style="grid-column:1/-1;margin-top:6px">Trust</b>
+    ${row('Server certificate',`<span><button class="lt" onclick="apiCert('${js(id)}')">Check certificate</button> <span id="${id}-certinfo" class="mut" style="font-size:12.5px">${pin?`pinned <span class="mono">${esc(pin.slice(0,16))}…</span>`:'not pinned — the system\'s trusted CAs decide'}</span><input type="hidden" id="${id}-pin" value="${esc(pin)}"></span>`)}
+    ${row('Private CA',`<textarea id="${id}-ca" rows="2" placeholder="optional: your organization's CA (-----BEGIN CERTIFICATE-----)" style="font:12px monospace">${esc(o.ca||'')}</textarea>`)}
+    ${row('Client certificate',`<label style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="${id}-cc" ${o.client_cert?'checked':''} onchange="apiMode('${js(id)}')"> present a client certificate (mTLS)</label>`)}
+    ${row('Certificate',`<textarea id="${id}-cert" rows="2" placeholder="${editing&&o.client_cert?'saved — paste to replace':'-----BEGIN CERTIFICATE-----'}" style="font:12px monospace"></textarea>`,'api-cc')}
+    ${row('Private key',`<textarea id="${id}-ckey" rows="2" placeholder="${editing&&o.client_cert?'saved — paste to replace':'-----BEGIN PRIVATE KEY-----'}" style="font:12px monospace"></textarea>`,'api-cc')}
+    <b style="grid-column:1/-1;margin-top:6px">Access</b>
+    ${row('Agent may',`<select id="${id}-acc">${ACCESS.map(x=>`<option value="${esc(x.v)}" ${x.v===acc?'selected':''}>${esc(x.name+' — '+x.label)}</option>`).join('')}</select>`)}
+    <b style="grid-column:1/-1;margin-top:6px">Rules</b>
+    ${row('Read POST paths',`<textarea id="${id}-rp" rows="2" placeholder="one per line, e.g. /search or /v1/query/* — POSTs here only read" style="font:12px monospace">${esc((o.read_paths||[]).join('\n'))}</textarea>`)}
+    ${row('GraphQL paths',`<textarea id="${id}-gql" rows="2" placeholder="besides any path ending in /graphql — queries read, mutations write" style="font:12px monospace">${esc((o.graphql_paths||[]).join('\n'))}</textarea>`)}
   </div>
-  <div style="flex-basis:100%;margin-top:8px"><button class="go" onclick="saveAPI('${js(n.service)}','${js(n.env)}','${js(id)}')">Save &amp; resume</button></div></div>`; }
-function apiMode(id){ const m=document.getElementById(id+'-mode').value, show=(k,on)=>['','l'].forEach(x=>{ const f=document.getElementById(id+'-'+k+x); if(f) f.style.display=on?'':'none'; });
-  show('key', m==='basic'||m==='header'||m==='query'); show('val', m!=='none'); show('sec', m!=='none');
-  const k=document.getElementById(id+'-key'), kl=document.getElementById(id+'-keyl'), vl=document.getElementById(id+'-vall');
-  kl.textContent = m==='basic'?'Username':m==='header'?'Header':'Parameter';
-  k.placeholder = m==='basic'?'leave empty to send the token as the username':m==='header'?'X-API-Key':'api_key';
-  vl.textContent = m==='basic'?'Password / token':'Token'; }
-async function saveAPI(s,e,id){ const g=k=>document.getElementById(id+'-'+k).value.trim();
-  const b={service:s,env:e,host:g('host'),mode:g('mode'),key:g('key'),secret:g('sec'),value:document.getElementById(id+'-val').value,access:g('acc')};
-  if(b.mode!=='none'&&b.mode!=='basic'&&b.mode!=='bearer'&&!b.key){ toast('Enter the '+(b.mode==='header'?'header name':'parameter name')); return; }
-  if(b.mode!=='none'&&!b.value){ toast('Paste the token'); return; }
-  try{ await api('POST','/api/api-setup',b); }catch(err){ toast(err.message); return; }
-  toast(s+' added — the agent\'s call continues'); load(); }
+  <div style="margin-top:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="lt" onclick="apiTest('${js(id)}')">Test connection</button><button class="go" id="${id}-save" onclick="saveAPI('${js(id)}')">${mode==='need'?'Save &amp; resume':'Save'}</button>${modal?'<button class="lt" onclick="closeModal()">Cancel</button>':''} <span id="${id}-msg" class="mut" style="font-size:12.5px"></span></div></div>`; }
+// apiShow shows or hides the rows marked cls (label and field).
+function apiShow(id,cls,on){ sqlItem(id).querySelectorAll('.'+cls).forEach(x=>{ x.style.display=on?'':'none'; if(x.nextElementSibling) x.nextElementSibling.style.display=on?'':'none'; }); }
+function apiMode(id){ const m=sqlEl(id,'mode').value, cc=sqlEl(id,'cc');
+  if(m==='mtls') cc.checked=true;
+  apiShow(id,'api-key',['basic','header','query','oauth2_cc'].includes(m)); apiShow(id,'api-oauth',m==='oauth2_cc'); apiShow(id,'api-aws',m==='sigv4');
+  apiShow(id,'api-val',!['none','mtls'].includes(m)); apiShow(id,'api-sec',['bearer','basic','header','query','oauth2_cc'].includes(m)); apiShow(id,'api-cc',cc.checked);
+  sqlEl(id,'keyl').textContent = m==='basic'?'Username':m==='header'?'Header':m==='oauth2_cc'?'Client id':'Parameter';
+  sqlEl(id,'key').placeholder = m==='basic'?'leave empty to send the token as the username':m==='header'?'X-API-Key':m==='oauth2_cc'?'the client id':'api_key';
+  sqlEl(id,'vall').textContent = m==='basic'?'Password / token':m==='oauth2_cc'?'Client secret':m==='sigv4'?'Secret access key':'Token';
+  sqlEl(id,'sec').placeholder = m==='oauth2_cc'?'OAUTH_CLIENT_SECRET':'API_TOKEN'; }
+function apiBody(id){ const v=f=>sqlEl(id,f).value, it=sqlItem(id), via=viaOf(id), m=v('mode'), lines=f=>v(f).split('\n').map(s=>s.trim()).filter(Boolean);
+  return {service:it.dataset.svc, env:it.dataset.env, host:v('host').trim(), base_url:v('base').trim(), mode:m==='mtls'?'none':m, key:v('key').trim(),
+    secret:v('sec').trim(), value:v('val'), token_url:v('turl').trim(), scope:v('scope').trim(), client_auth:v('cauth'), region:v('region').trim(),
+    aws_service:v('awssvc').trim(), access_key_id:v('akid').trim(), session_token:v('stok'), client_cert:sqlEl(id,'cc').checked,
+    cert_pem:v('cert'), key_pem:v('ckey'), ca:v('ca').trim(), cert_pin:v('pin'), via_service:via?via.service:'', via_env:via?via.env:'',
+    read_paths:lines('rp'), graphql_paths:lines('gql'), access:v('acc')}; }
+async function apiCert(id){ const box=sqlEl(id,'certinfo'); box.textContent='connecting…';
+  let r; try{ r=await api('POST','/api/api/cert',apiBody(id)); }catch(e){ box.textContent='could not get it'; sqlMsg(id,e.message.trim(),true); return; }
+  sqlEl(id,'pin').value=r.pin;
+  box.innerHTML=`<b>${esc(r.subject)}</b> · issued by ${esc(r.issuer)} · until ${esc(new Date(r.not_after).toLocaleDateString())}<br>SHA-256 <span class="mono" style="word-break:break-all">${esc(r.pin)}</span><br>Pinned: compare it with the server's certificate, then Test connection. <button class="lt" onclick="apiUnpin('${js(id)}')">Don't pin</button>`; }
+function apiUnpin(id){ sqlEl(id,'pin').value=''; sqlEl(id,'certinfo').textContent='not pinned — the system\'s trusted CAs decide'; }
+async function apiTest(id){ sqlMsg(id,'Connecting…');
+  try{ const r=await api('POST','/api/api/test',apiBody(id)); sqlMsg(id,'✓ '+r.info); }catch(e){ sqlMsg(id,e.message.trim(),true); } }
+async function saveAPI(id){ const b=apiBody(id), mode=sqlItem(id).dataset.mode;
+  if(!b.host){ sqlMsg(id,'Enter the API\'s host.',true); return; }
+  const btn=sqlEl(id,'save'); btn.disabled=true; sqlMsg(id,'Saving…');
+  try{ await api('POST','/api/api-setup',b); }catch(e){ btn.disabled=false; sqlMsg(id,'Not saved: '+e.message.trim(),true); return; }
+  if(mode!=='need') closeModal();
+  toast(mode==='need'?b.service+' added — the agent\'s call continues':b.service+' saved'); load(); }
+function editAPI(env){ const s=svc(CUR), e=s&&s.envs.find(x=>x.name===env); if(!e) return;
+  openModal(apiForm({mode:'edit', service:CUR, env, host:e.hosts[0]||'', auth:s.auth, api:e.api, via:e.via, access:e.access})); apiMode('m-api'); }
 async function allow(s,e,h){ await api('POST','/api/allow',{service:s,env:e,host:h}); toast('allowed '+h); load(); }
 
 function renderAccess(){
@@ -855,7 +902,7 @@ function renderAccess(){
     const hosts=e.ssh?`<span class="hostchip mono" title="SSH target (pinned host key)">ssh ${esc(e.ssh)}</span>`:e.hosts.length?e.hosts.map(h=>`<span class="hostchip mono">${esc(h)}<button class="hx" title="remove host" onclick="removeHost('${js(e.name)}','${js(h)}')">${XMARK}</button></span>`).join(''):'<span class="mut">none allowed</span>';
     const sel=accPicker(e.access, v=>setAccess(e.name,v).then(load));
     return `<tr class="${e.disabled?'off':''}"><td style="width:30px;text-align:center"><input class="sw" type="checkbox" ${e.disabled?'':'checked'} title="enable / disable this environment" onchange="toggleEnv('${js(e.name)}',this.checked)"></td><td><b>${esc(e.name)}</b></td><td>${hosts}</td><td>${sel}</td>
-      <td><span style="display:inline-flex;gap:6px"><input id="h-${e.name}" placeholder="add host" style="width:120px"><button class="lt" onclick="addHost('${js(e.name)}')">+</button></span></td></tr>`;
+      <td><span style="display:inline-flex;gap:6px"><input id="h-${e.name}" placeholder="add host" style="width:120px"><button class="lt" onclick="addHost('${js(e.name)}')">+</button>${!e.ssh&&!e.db&&!e.winrm?`<button class="lt" title="auth, trust, jump host and rules" onclick="editAPI('${js(e.name)}')">settings</button>`:''}</span></td></tr>`;
   }).join('');
   el.innerHTML=`<div class="card"><div class="mut" style="margin-bottom:10px">Tick to enable an environment. For each, which host the agent may reach and what it may do there.</div>
     <div class="tscroll tall"><table style="min-width:600px"><thead><tr><th style="width:30px"></th><th>env</th><th>allowed hosts</th><th>agent access</th><th>allow a host</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
