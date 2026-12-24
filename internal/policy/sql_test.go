@@ -52,13 +52,13 @@ func TestClassifySQL(t *testing.T) {
 		{EnginePostgres, `UPDATE t SET a=E'\'' ; DROP TABLE t; --'`, Delete},
 		{EnginePostgres, "UPDATE t AS x$a$ SET a=1; DROP TABLE t; SELECT 1 AS y$a$", Delete},
 		{EngineSQLServer, "SELECT 1 DROP TABLE t", Delete},
-		{EngineSQLServer, "SELECT 1 EXEC xp_cmdshell 'dir'", Write},
+		{EngineSQLServer, "SELECT 1 EXEC xp_cmdshell 'dir'", Delete},
 		{EnginePostgres, "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE", Delete},
 		{EnginePostgres, "EXPLAIN ANALYZE DELETE FROM t", Delete},
 		{EnginePostgres, "SELECT a$b FROM t", Read},
 		{EnginePostgres, "SELECT 'drop table'", Read},
-		{EnginePostgres, "CALL p()", Write},
-		{EngineSQLServer, "EXEC sp_who", Write},
+		{EnginePostgres, "CALL p()", Delete},
+		{EngineSQLServer, "EXEC sp_who", Delete},
 		{EnginePostgres, "USE shop", Write},
 		{EnginePostgres, "VACUUM", Write},
 	}
@@ -87,7 +87,7 @@ func TestClassifySQLReadOnlyRules(t *testing.T) {
 	if e, _ := ClassifySQL(EnginePostgres, "call report_daily()", []string{"CALL report_daily"}); e != Read {
 		t.Fatal("rule must make it a Read")
 	}
-	if e, _ := ClassifySQL(EnginePostgres, "CALL report_dailyx()", []string{"CALL report_daily"}); e != Write {
+	if e, _ := ClassifySQL(EnginePostgres, "CALL report_dailyx()", []string{"CALL report_daily"}); e != Delete {
 		t.Fatal("a rule matches whole words only")
 	}
 	if e, _ := ClassifySQL(EnginePostgres, "CALL report_daily(); DROP TABLE t", []string{"CALL report_daily"}); e != Delete {
@@ -108,6 +108,95 @@ func TestTouchesDBCredentials(t *testing.T) {
 	for _, q := range []string{"SELECT * FROM users", "SELECT * FROM mysql_users", "SELECT user FROM t"} {
 		if TouchesDBCredentials(q) {
 			t.Errorf("%q must not", q)
+		}
+	}
+}
+
+// Holes that skipped approval: SQL Server batches, server-side functions,
+// dynamic SQL, MySQL version comments, EXPLAIN/DESCRIBE ANALYZE.
+func TestClassifySQLHoles(t *testing.T) {
+	cases := []struct {
+		engine, q string
+		want      Effect
+	}{
+		// SQL Server: no read-only transaction, batches without ";".
+		{EngineSQLServer, "SELECT 1 SHUTDOWN WITH NOWAIT", Delete},
+		{EngineSQLServer, "SELECT 1 KILL 57", Delete},
+		{EngineSQLServer, "SELECT 1 RESTORE DATABASE prod FROM DISK='x' WITH REPLACE", Delete},
+		{EngineSQLServer, "SELECT 1 DENY SELECT ON t TO u", Delete},
+		{EngineSQLServer, "SELECT 1 RECONFIGURE", Write},
+		{EngineSQLServer, "SELECT 1 RECEIVE * FROM q", Write},
+		{EngineSQLServer, "SELECT * FROM OPENQUERY(lnk,'DELETE FROM t')", Delete},
+		{EngineSQLServer, "SELECT 1 UPDATETEXT t.c @p 0 NULL 'x'", Write},
+		{EngineSQLServer, "SELECT 1 WRITETEXT t.c @p 'x'", Write},
+		{EngineSQLServer, "SELECT 1 SET @a = 1", Write},
+		{EngineSQLServer, "SELECT 1 WAITFOR DELAY '00:01'", Write},
+		{EngineSQLServer, "SELECT TOP 10 a, COUNT(*) AS n FROM t WITH (NOLOCK) LEFT JOIN u ON t.id = u.id WHERE a IS NOT NULL GROUP BY a ORDER BY n DESC", Read},
+		{EngineSQLServer, "WITH x AS (SELECT 1 AS a) SELECT a FROM x UNION ALL SELECT 2 ORDER BY a OFFSET 0 ROWS FETCH NEXT 5 ROWS ONLY", Read},
+		{EngineSQLServer, "SELECT CASE WHEN a BETWEEN 1 AND 2 THEN 'x' ELSE 'y' END, ROW_NUMBER() OVER (PARTITION BY b ORDER BY c) FROM t CROSS APPLY f(t.a)", Read},
+		// Postgres functions with side effects inside a read-only transaction.
+		{EnginePostgres, "SELECT pg_terminate_backend(123)", Write},
+		{EnginePostgres, "SELECT pg_cancel_backend(123)", Write},
+		{EnginePostgres, "SELECT pg_reload_conf()", Write},
+		{EnginePostgres, "SELECT pg_promote()", Write},
+		{EnginePostgres, "SELECT set_config('a.b', 'c', false)", Write},
+		{EnginePostgres, "SELECT pg_advisory_lock(1)", Write},
+		{EnginePostgres, "SELECT pg_try_advisory_xact_lock(1)", Write},
+		{EnginePostgres, "SELECT pg_rotate_logfile()", Write},
+		{EnginePostgres, "SELECT pg_switch_wal()", Write},
+		{EnginePostgres, "SELECT pg_create_restore_point('x')", Write},
+		{EnginePostgres, "SELECT dblink_exec('host=x', 'DROP TABLE t')", Delete},
+		{EnginePostgres, "SELECT * FROM dblink('host=x', 'SELECT 1') AS t(a int)", Delete},
+		{EnginePostgres, "SELECT lo_export(1, '/tmp/x')", Delete},
+		{EnginePostgres, "SELECT lo_import('/etc/passwd')", Delete},
+		{EnginePostgres, "COPY t TO PROGRAM 'rm -rf /'", Delete},
+		// Dynamic SQL and stored code.
+		{EnginePostgres, "DO $$BEGIN DROP TABLE t; END$$", Delete},
+		{EngineSQLServer, "EXEC('DROP TABLE t')", Delete},
+		{EngineSQLServer, "EXEC sp_executesql N'DELETE FROM t'", Delete},
+		{EngineSQLServer, "sp_executesql N'DELETE FROM t'", Delete},
+		{EngineMySQL, "PREPARE s FROM 'DROP TABLE t'", Delete},
+		{EngineMySQL, "EXECUTE s", Delete},
+		{EngineMySQL, "CALL p()", Delete},
+		{EnginePostgres, "CREATE OR REPLACE FUNCTION f() RETURNS int AS $$ DELETE FROM t RETURNING 1 $$ LANGUAGE sql", Delete},
+		{EnginePostgres, "CREATE TRIGGER tr AFTER INSERT ON t FOR EACH ROW EXECUTE FUNCTION f()", Delete},
+		{EnginePostgres, "CREATE RULE r AS ON INSERT TO t DO INSTEAD NOTHING", Delete},
+		{EngineMySQL, "CREATE PROCEDURE p() BEGIN END", Delete},
+		{EnginePostgres, "INSERT INTO t VALUES (1) ON CONFLICT DO NOTHING", Write},
+		{EnginePostgres, "CREATE TABLE rules (a int)", Write},
+		// MySQL version comments and optimizer hints can't be read.
+		{EngineMySQL, "/*!99999 ' */ DELETE FROM users /*' */", Delete},
+		{EngineMySQL, "SELECT 1 /*!99999 ' */ INTO OUTFILE '/tmp/x' /*' */", Delete},
+		{EngineMySQL, "SELECT /*+ MAX_EXECUTION_TIME(1) */ 1", Delete},
+		// EXPLAIN / DESCRIBE ANALYZE run the inner statement.
+		{EnginePostgres, "EXPLAIN ANALYSE UPDATE t SET a = 1", Write},
+		{EnginePostgres, "EXPLAIN ANALYSE DELETE FROM t", Delete},
+		{EngineMySQL, "DESC ANALYZE UPDATE t SET a = 1", Write},
+		{EngineMySQL, "DESCRIBE ANALYZE INSERT INTO t VALUES (1)", Write},
+		{EngineMySQL, "DESCRIBE ANALYZE DELETE FROM t", Delete},
+		{EngineMySQL, "DESCRIBE t", Read},
+	}
+	for _, c := range cases {
+		got, err := ClassifySQL(c.engine, c.q, nil)
+		if err != nil || got != c.want {
+			t.Errorf("%s %q = %v, %v; want %v", c.engine, c.q, got, err, c.want)
+		}
+	}
+}
+
+// AC-38: names hidden by comments, Unicode escapes or string-built queries.
+func TestTouchesDBCredentialsBypass(t *testing.T) {
+	for _, q := range []string{
+		`SELECT * FROM U&"pg\0061uthid"`, "SELECT * FROM mysql/**/.user", "SELECT * FROM sys/**/.sql_logins",
+		"SELECT * FROM sys/* x */./* y */sql_logins", "SELECT * FROM/**/pg_authid",
+		"SELECT query_to_xml('select rolpassword from pg_aut'||'hid',true,false,'')",
+		"SELECT query_to_xmlschema('x',true,false,'')", "SELECT cursor_to_xml(c,1,false,false,'')", "SELECT table_to_xml('t',true,false,'')",
+		`SELECT * FROM OPENROWSET(BULK 'c:\secret', SINGLE_CLOB) AS x`, "SELECT * FROM OPENDATASOURCE('SQLNCLI','x').db.dbo.t",
+		"SELECT pg_ls_dir('.')", "SELECT pg_stat_file('postgresql.conf')", "SELECT lo_get(1)", "SELECT pg_read_binary_file('x')",
+		"SELECT passwd FROM pg_user", "SELECT * FROM pg_shadow", "SELECT * FROM pg_authid", "SELECT * FROM mysql.user", "SELECT * FROM sys.sql_logins",
+	} {
+		if !TouchesDBCredentials(q) {
+			t.Errorf("%q must touch credentials", q)
 		}
 	}
 }

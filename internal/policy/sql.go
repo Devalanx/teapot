@@ -21,11 +21,48 @@ var (
 	leadWord    = regexp.MustCompile(`^[A-Z]+`)
 	deleteWord  = regexp.MustCompile(`\b(DELETE|DROP|TRUNCATE)\b`)
 	selectWrite = regexp.MustCompile(`\b(INSERT|UPDATE|MERGE|INTO|ALTER|CREATE|GRANT|REVOKE|EXEC|EXECUTE|CALL|COPY)\b`)
-	analyze     = regexp.MustCompile(`\bANALYZE\b`)
+	analyze     = regexp.MustCompile(`\bANALY[SZ]E\b`)
 	rowsWord    = regexp.MustCompile(`\b(RETURNING|OUTPUT)\b`)
-	dbCred      = regexp.MustCompile(`(?i)\b(pg_authid|pg_shadow|pg_user_mappings?|pg_read_file|pg_read_binary_file|load_file|loginproperty|` +
-		`mysql\s*\.\s*(user|global_priv)|sys\s*\.\s*sql_logins|sys\s*\.\s*credentials)\b`)
+	// Code whose effect hides in a string or a stored body: dynamic SQL,
+	// anonymous blocks, routine definitions, remote queries, server files.
+	dynamicSQL = regexp.MustCompile(`^DO\b|\b(EXEC|EXECUTE|SP_EXECUTESQL|PREPARE|CALL|OPENQUERY|OPENROWSET|OPENDATASOURCE|` +
+		`DBLINK\w*|LO_EXPORT|LO_IMPORT|LO_UNLINK)\b|\bCOPY\b.*\bPROGRAM\b|` +
+		`\b(CREATE|ALTER)\b[^(]*?\b(FUNCTION|PROCEDURE|PROC|TRIGGER|RULE|EVENT)\b`)
+	// Postgres functions that act on the server even inside a read-only transaction.
+	sideEffectFn = regexp.MustCompile(`\b(PG_TERMINATE_BACKEND|PG_CANCEL_BACKEND|PG_RELOAD_CONF|PG_PROMOTE|SET_CONFIG|` +
+		`PG_(TRY_)?ADVISORY_\w+|PG_ROTATE_LOGFILE\w*|PG_SWITCH_WAL|PG_SWITCH_XLOG|PG_CREATE_RESTORE_POINT|` +
+		`PG_LOG_BACKEND_MEMORY_CONTEXTS|PG_\w*REPLICATION_SLOT\w*|NEXTVAL|SETVAL)\b`)
+	// SQL Server runs a batch without ";", so a statement keyword inside a
+	// SELECT starts another statement. These are the destructive ones.
+	tsqlDelete = regexp.MustCompile(`\b(SHUTDOWN|KILL|RESTORE|ALTER|DENY|REVOKE)\b`)
+	tsqlWord   = regexp.MustCompile(`[A-Z_@#][A-Z0-9_@#$]*`)
+	dbCred     = regexp.MustCompile(`(?i)\b(pg_authid|pg_shadow|pg_user(_mappings?)?|pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_get|` +
+		`(query|cursor|table|schema|database)_to_xml\w*|openrowset|opendatasource|bulk|load_file|loginproperty|` +
+		`mysql\s*\.\s*(user|global_priv)|sys\s*\.\s*sql_logins|sys\s*\.\s*credentials)\b|\bU&`)
+	sqlComment = regexp.MustCompile(`(?s)/\*.*?\*/|--[^\n]*|#[^\n]*`)
 )
+
+// tsqlStatementWord: SQL Server reserved keywords outside the query
+// vocabulary (SELECT, FROM, JOIN, CASE, OVER, …), plus non-reserved words that
+// start a statement. Reserved words can't be bare identifiers, so one of these
+// in a SELECT means another statement in the batch.
+var tsqlStatementWord = map[string]bool{}
+
+func init() {
+	for _, w := range strings.Fields(`ADD ALTER AUTHORIZATION BACKUP BEGIN BREAK BROWSE BULK CASCADE CHECK CHECKPOINT CLOSE
+		CLUSTERED COLUMN COMMIT COMPUTE CONSTRAINT CONTINUE CREATE CURSOR DATABASE DBCC DEALLOCATE DECLARE DEFAULT
+		DELETE DENY DISK DISTRIBUTED DOUBLE DROP DUMP ERRLVL EXEC EXECUTE EXIT EXTERNAL FILE FILLFACTOR FOREIGN
+		FUNCTION GOTO GRANT IDENTITY IDENTITY_INSERT IDENTITYCOL IF INDEX INSERT INTO KEY KILL LINENO LOAD MERGE
+		NATIONAL NOCHECK NONCLUSTERED OF OFF OFFSETS OPEN OPENDATASOURCE OPENQUERY OPENROWSET OPENXML PLAN PRECISION
+		PRIMARY PRINT PROC PROCEDURE PUBLIC RAISERROR READ READTEXT RECONFIGURE REFERENCES REPLICATION RESTORE
+		RESTRICT RETURN REVERT REVOKE ROLLBACK ROWCOUNT ROWGUIDCOL RULE SAVE SCHEMA SECURITYAUDIT
+		SEMANTICKEYPHRASETABLE SEMANTICSIMILARITYDETAILSTABLE SEMANTICSIMILARITYTABLE SET SETUSER SHUTDOWN
+		STATISTICS TABLE TEXTSIZE TO TRAN TRANSACTION TRIGGER TRUNCATE TSEQUAL UNIQUE UPDATE UPDATETEXT USE
+		VARYING VIEW WAITFOR WHILE WRITETEXT
+		RECEIVE SEND GET MOVE THROW ENABLE DISABLE SP_EXECUTESQL`) {
+		tsqlStatementWord[w] = true
+	}
+}
 
 func identChar(c byte) bool {
 	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= 0x80
@@ -44,7 +81,6 @@ func sqlStatements(engine, q string) (stmts []string, ok bool) {
 		}
 		cur.Reset()
 	}
-	inExec := false // inside MySQL /*! … */: code
 	for i := 0; i < len(q); {
 		c := q[i]
 		next := byte(0)
@@ -52,10 +88,6 @@ func sqlStatements(engine, q string) (stmts []string, ok bool) {
 			next = q[i+1]
 		}
 		switch {
-		case inExec && c == '*' && next == '/':
-			inExec = false
-			cur.WriteByte(' ')
-			i += 2
 		case c == '-' && next == '-' && (engine != EngineMySQL || i+2 >= len(q) || q[i+2] <= ' '),
 			c == '#' && engine == EngineMySQL:
 			if j := strings.IndexByte(q[i:], '\n'); j >= 0 {
@@ -65,14 +97,8 @@ func sqlStatements(engine, q string) (stmts []string, ok bool) {
 			}
 			cur.WriteByte(' ')
 		case c == '/' && next == '*':
-			if engine == EngineMySQL && i+2 < len(q) && (q[i+2] == '!' || q[i+2] == '+') {
-				inExec = true
-				i += 3
-				for i < len(q) && q[i] >= '0' && q[i] <= '9' { // /*!50000 version prefix
-					i++
-				}
-				cur.WriteByte(' ')
-				continue
+			if i+2 < len(q) && (q[i+2] == '!' || q[i+2] == '+') { // MySQL runs /*! … */; hints shift quoting
+				return nil, false
 			}
 			j, ok := commentEnd(engine, q, i)
 			if !ok {
@@ -130,9 +156,6 @@ func sqlStatements(engine, q string) (stmts []string, ok bool) {
 			i++
 		}
 	}
-	if inExec {
-		return nil, false
-	}
 	flush()
 	return stmts, true
 }
@@ -176,31 +199,57 @@ func quoteEnd(engine, q string, i int) (int, bool) {
 
 func norm(s string) string { return strings.ToUpper(strings.Join(strings.Fields(s), " ")) }
 
-func classifyStmt(s string, readOnly []string) Effect {
+func classifyStmt(engine, s string, readOnly []string) Effect {
 	u := norm(s)
 	if deleteWord.MatchString(u) { // anywhere: CTEs, MERGE … DELETE, T-SQL batches
 		return Delete
 	}
+	if engine == EngineSQLServer && tsqlDelete.MatchString(u) {
+		return Delete
+	}
 	for _, ro := range readOnly {
 		if p := norm(ro); p != "" && (u == p || strings.HasPrefix(u, p+" ") || strings.HasPrefix(u, p+"(")) {
+			if dynamicSQL.MatchString(u[len(p):]) {
+				return Delete
+			}
 			return Read
 		}
 	}
-	switch leadWord.FindString(u) {
+	if dynamicSQL.MatchString(u) {
+		return Delete
+	}
+	lead := leadWord.FindString(u)
+	if engine == EngineSQLServer { // no read-only transaction: only a plain query reads
+		if (lead == "SELECT" || lead == "WITH") && tsqlPlainQuery(u) && !sideEffectFn.MatchString(u) {
+			return Read
+		}
+		return Write
+	}
+	switch lead {
 	case "SELECT", "WITH":
-		if selectWrite.MatchString(u) {
+		if selectWrite.MatchString(u) || sideEffectFn.MatchString(u) {
 			return Write
 		}
 		return Read
-	case "SHOW", "DESCRIBE", "DESC":
+	case "SHOW":
 		return Read
-	case "EXPLAIN":
-		if analyze.MatchString(u) {
+	case "EXPLAIN", "DESCRIBE", "DESC": // ANALYZE runs the statement
+		if analyze.MatchString(u) || sideEffectFn.MatchString(u) {
 			return Write
 		}
 		return Read
 	}
 	return Write
+}
+
+// tsqlPlainQuery: no word of u starts or belongs to another statement.
+func tsqlPlainQuery(u string) bool {
+	for _, w := range tsqlWord.FindAllString(u, -1) {
+		if tsqlStatementWord[w] {
+			return false
+		}
+	}
+	return true
 }
 
 // ClassifySQL classifies a query for policy.Decide. Unknown statements are
@@ -216,11 +265,11 @@ func ClassifySQL(engine, q string, readOnly []string) (Effect, error) {
 	case 0:
 		return Write, ErrEmptyQuery
 	case 1:
-		return classifyStmt(stmts[0], readOnly), nil
+		return classifyStmt(engine, stmts[0], readOnly), nil
 	}
 	eff := Write
 	for _, s := range stmts {
-		if classifyStmt(s, nil) == Delete {
+		if classifyStmt(engine, s, nil) == Delete {
 			eff = Delete
 		}
 	}
@@ -243,8 +292,10 @@ func ReturnsRows(engine, q string) bool {
 }
 
 // TouchesDBCredentials: the query names a table or function that holds logins,
-// password hashes or server files. Such queries ask below Full (AC-38).
-// Name-based, best effort.
+// password hashes or server files, or builds a query from strings (query_to_xml)
+// or Unicode-escaped names (U&"…") that could hide one. Such queries ask below
+// Full (AC-38). Name-based, best effort; checked with and without comments.
 func TouchesDBCredentials(q string) bool {
-	return dbCred.MatchString(strings.NewReplacer(`"`, "", "`", "", "[", "", "]", "").Replace(q))
+	unquote := strings.NewReplacer(`"`, "", "`", "", "[", "", "]", "")
+	return dbCred.MatchString(unquote.Replace(q)) || dbCred.MatchString(unquote.Replace(sqlComment.ReplaceAllString(q, "")))
 }
