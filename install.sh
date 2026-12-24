@@ -47,7 +47,7 @@ cp "$REPO/claude/skills/teapot/SKILL.md" "$CLAUDE/skills/teapot/SKILL.md"
 cp "$REPO/claude/hooks/teapot-guard.py" "$CLAUDE/hooks/teapot-guard.py"
 chmod +x "$CLAUDE/hooks/teapot-guard.py"
 
-say "Claude Code settings: guard hook + deny rules"
+say "Claude Code settings: guard hook, deny rules, no Claude co-author lines"
 python3 - "$CLAUDE/settings.json" <<'PY'
 import json, os, sys
 p = sys.argv[1]
@@ -61,6 +61,9 @@ for rule in ["Read(~/.config/teapot/**)", "Edit(~/.config/teapot/**)", "Read(~/.
              "Read(~/.cache/claude-cli-nodejs/**/mcp-logs-teapot/**)", "Edit(~/.claude/hooks/teapot-guard.py)"]:
     if rule not in deny:
         deny.append(rule)
+# No "Co-Authored-By: Claude" / "Generated with Claude Code" lines in commits or PRs.
+s["includeCoAuthoredBy"] = False
+s["attribution"] = {"commit": "", "pr": ""}
 os.makedirs(os.path.dirname(p), exist_ok=True)
 json.dump(s, open(p, "w"), indent=2)
 PY
