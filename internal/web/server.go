@@ -168,6 +168,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/ssh/keys", s.guard(s.handleSSHKeys))
 	s.mux.HandleFunc("POST /api/ssh/add-user", s.guard(s.handleSSHAddUser))
 	s.mux.HandleFunc("POST /api/ssh/user-delete", s.guard(s.handleSSHUserDelete))
+	s.mux.HandleFunc("POST /api/sql/parse-url", s.guard(s.handleSQLParseURL))
+	s.mux.HandleFunc("POST /api/sql/cert", s.guard(s.handleSQLCert))
+	s.mux.HandleFunc("POST /api/sql/test", s.guard(s.handleSQLTest))
+	s.mux.HandleFunc("POST /api/sql/setup", s.guard(s.handleSQLSetup))
+	s.mux.HandleFunc("POST /api/sql/user-delete", s.guard(s.handleSQLUserDelete))
 	s.mux.HandleFunc("POST /api/envs", s.guard(s.handleEnvs))
 }
 
