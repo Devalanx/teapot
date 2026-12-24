@@ -25,8 +25,13 @@ ENV_ARGS=()
 if [ "$APP" = 1 ]; then
   say "Desktop app (Electron)"
   if command -v npm >/dev/null; then
-    (cd "$REPO/desktop" && npm install --no-audit --no-fund --silent)
-    sed "s#@DESKTOP@#$REPO/desktop#" "$REPO/desktop/teapot-app.sh" > "$BIN/teapot-app"
+    # The app gets the passphrase and console logins, so it runs from its own copy,
+    # not the repo checkout an agent works in.
+    APPDIR="$HOME/.local/share/teapot/desktop"
+    mkdir -p "$APPDIR"
+    cp "$REPO/desktop/"{main.js,preload.js,unlock.html,icon.png,package.json,package-lock.json} "$APPDIR/"
+    (cd "$APPDIR" && npm ci --no-audit --no-fund --silent)
+    sed "s#@DESKTOP@#$APPDIR#" "$REPO/desktop/teapot-app.sh" > "$BIN/teapot-app"
     chmod +x "$BIN/teapot-app"
     mkdir -p "$HOME/.local/share/applications"
     sed "s#@BIN@#$BIN#" "$REPO/desktop/teapot.desktop.in" > "$HOME/.local/share/applications/teapot.desktop"
@@ -35,7 +40,7 @@ if [ "$APP" = 1 ]; then
       mkdir -p "$d" && cp "$REPO/desktop/icons/teapot-$s.png" "$d/teapot.png"
     done
     command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$HOME/.local/share/icons/hicolor" >/dev/null 2>&1 || true
-    ENV_ARGS=(-e "TEAPOT_ELECTRON=$REPO/desktop/node_modules/electron/dist/electron" -e "TEAPOT_DESKTOP=$REPO/desktop")
+    ENV_ARGS=(-e "TEAPOT_ELECTRON=$APPDIR/node_modules/electron/dist/electron" -e "TEAPOT_DESKTOP=$APPDIR")
   else
     echo "   npm not found — skipping the desktop app (Teapot falls back to a browser window)"
   fi
@@ -57,8 +62,12 @@ pre = s.setdefault("hooks", {}).setdefault("PreToolUse", [])
 if not any(h.get("command") == cmd for e in pre for h in e.get("hooks", [])):
     pre.append({"matcher": "Bash", "hooks": [{"type": "command", "command": cmd, "timeout": 10, "statusMessage": "teapot-guard"}]})
 deny = s.setdefault("permissions", {}).setdefault("deny", [])
+# Keep agents away from the vault and keys, and from what Teapot trusts: its binary,
+# its desktop app, the guard hook and the Claude Code settings that load them.
 for rule in ["Read(~/.config/teapot/**)", "Edit(~/.config/teapot/**)", "Read(~/.ssh/**)", "Edit(~/.ssh/**)",
-             "Read(~/.cache/claude-cli-nodejs/**/mcp-logs-teapot/**)", "Edit(~/.claude/hooks/teapot-guard.py)"]:
+             "Read(~/.cache/claude-cli-nodejs/**/mcp-logs-teapot/**)", "Edit(~/.claude/hooks/teapot-guard.py)",
+             "Edit(~/.local/bin/teapot)", "Edit(~/.local/bin/teapot-app)", "Edit(~/.local/share/teapot/**)",
+             "Edit(~/.claude/settings.json)", "Edit(~/.claude.json)", "Edit(~/.claude/hooks/**)"]:
     if rule not in deny:
         deny.append(rule)
 # No "Co-Authored-By: Claude" / "Generated with Claude Code" lines in commits or PRs.
