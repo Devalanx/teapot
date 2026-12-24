@@ -30,6 +30,9 @@ type Env struct {
 	DB       *DBEndpoint    `json:"db,omitempty"`       // set = this env is a database login
 	WinRM    *WinRMEndpoint `json:"winrm,omitempty"`    // set = this env is a Windows login (WinRM)
 	API      *APIOptions    `json:"api,omitempty"`      // HTTP settings of an API env (trust, jump host, read rules)
+	// SecretHosts binds a secret (by name) to the only hosts it may be sent to,
+	// within the allowlist. A secret without an entry goes to any allowed host.
+	SecretHosts map[string][]string `json:"secret_hosts,omitempty"`
 }
 
 // HasEndpoint reports whether e is a login (SSH, database or Windows) rather than

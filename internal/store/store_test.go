@@ -282,3 +282,32 @@ func TestGetEnvCopiesAPI(t *testing.T) {
 		t.Fatalf("store changed through a copy: %+v", again.API)
 	}
 }
+
+// Secret bindings persist, are validated, copied out, and an empty list unbinds.
+func TestSecretHostsPersist(t *testing.T) {
+	path := t.TempDir() + "/store.json"
+	f, err := OpenFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = f.UpsertEnv("x", Env{Name: "dev", Hosts: []string{"api.x"}})
+	if err := f.SetSecretHosts("x", "dev", "TOK", []string{"bad host"}); err == nil {
+		t.Fatal("invalid host accepted")
+	}
+	if err := f.SetSecretHosts("x", "dev", "TOK", []string{"api.x"}); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := OpenFile(path)
+	e, _ := g.GetEnv("x", "dev")
+	if len(e.SecretHosts["TOK"]) != 1 || e.SecretHosts["TOK"][0] != "api.x" {
+		t.Fatalf("not persisted: %v", e.SecretHosts)
+	}
+	e.SecretHosts["TOK"][0] = "mutated"
+	if e2, _ := g.GetEnv("x", "dev"); e2.SecretHosts["TOK"][0] != "api.x" {
+		t.Fatal("GetEnv handed out the store's map")
+	}
+	_ = g.SetSecretHosts("x", "dev", "TOK", nil)
+	if e, _ := g.GetEnv("x", "dev"); e.SecretHosts != nil {
+		t.Fatalf("not unbound: %v", e.SecretHosts)
+	}
+}

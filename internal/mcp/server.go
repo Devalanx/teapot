@@ -63,7 +63,7 @@ func NewServer(eng *engine.Engine) *msdk.Server {
 				}
 				ei := envInfo{
 					Name: env, Access: ev.Access.String(), Hosts: ev.Hosts,
-					Secrets: eng.SecretNames(s.Name, env),
+					Secrets: eng.SecretNames(s.Name, env), SecretHosts: ev.SecretHosts,
 				}
 				if ev.SSH != nil {
 					ei.SSH = ev.SSH.User + "@" + ev.SSH.Addr
@@ -317,6 +317,8 @@ type envInfo struct {
 	DB      string   `json:"db,omitempty"`    // engine://host:port/database when this env is a database login (sql_query)
 	WinRM   string   `json:"winrm,omitempty"` // https://host:port when this env is a Windows login (winrm_exec)
 	Secrets []string `json:"secrets"`
+	// SecretHosts: a secret listed here is sent only to these hosts (names, never values).
+	SecretHosts map[string][]string `json:"secret_hosts,omitempty"`
 }
 
 type winrmIn struct {

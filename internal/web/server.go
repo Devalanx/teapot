@@ -152,6 +152,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/secret-enabled", s.guard(s.handleSecretEnabled))
 	s.mux.HandleFunc("POST /api/session", s.handleSession)
 	s.mux.HandleFunc("POST /api/secret-unset", s.guard(s.handleSecretUnset))
+	s.mux.HandleFunc("POST /api/secret-hosts", s.guard(s.handleSecretHosts))
 	s.mux.HandleFunc("POST /api/secret-rename", s.guard(s.handleSecretRename))
 	s.mux.HandleFunc("POST /api/secret-delete", s.guard(s.handleSecretDelete))
 	s.mux.HandleFunc("POST /api/remove-host", s.guard(s.handleRemoveHost))

@@ -250,3 +250,24 @@ func TestSSHHostKeyThroughJumpHost(t *testing.T) {
 		t.Fatalf("call through the saved jump host: %+v %v", res, err)
 	}
 }
+
+// Secret host binding: token-gated, validated, and shown in the state.
+func TestSecretHostsEndpoint(t *testing.T) {
+	s, ts, eng := testServer(t)
+	eng.SetEnv("jira", "prod", []string{"api.x", "up.x"}, 0)
+	_ = eng.SetSecret("jira", "prod", "TOK", "sekret")
+	body := map[string]any{"service": "jira", "env": "prod", "name": "TOK", "hosts": []string{"api.x"}}
+	if r := do(t, ts, "", "POST", "/api/secret-hosts", body); r.StatusCode != 401 {
+		t.Fatalf("no token: %d", r.StatusCode)
+	}
+	if r := do(t, ts, s.token, "POST", "/api/secret-hosts", map[string]any{"service": "jira", "env": "prod", "name": "TOK", "hosts": []string{"evil.x"}}); r.StatusCode != 400 {
+		t.Fatalf("a host off the allowlist must be refused: %d", r.StatusCode)
+	}
+	if r := do(t, ts, s.token, "POST", "/api/secret-hosts", body); r.StatusCode != 200 {
+		t.Fatalf("bind: %d", r.StatusCode)
+	}
+	b, _ := io.ReadAll(do(t, ts, s.token, "GET", "/api/state", nil).Body)
+	if !strings.Contains(string(b), `{"name":"TOK","disabled":false,"hosts":["api.x"]}`) || strings.Contains(string(b), "sekret") {
+		t.Fatalf("state: %s", b)
+	}
+}

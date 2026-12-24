@@ -87,8 +87,9 @@ type apiDTO struct {
 }
 
 type secretDTO struct {
-	Name     string `json:"name"`
-	Disabled bool   `json:"disabled"`
+	Name     string   `json:"name"`
+	Disabled bool     `json:"disabled"`
+	Hosts    []string `json:"hosts,omitempty"` // bound hosts; none = any allowed host
 }
 
 // engineNeed mirrors engine.Need for JSON (kept local to avoid leaking the type).
@@ -130,7 +131,7 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 			}
 			secrets := []secretDTO{}
 			for _, sn := range s.eng.SecretNames(svc.Name, name) {
-				secrets = append(secrets, secretDTO{Name: sn, Disabled: s.eng.SecretDisabled(svc.Name, name, sn)})
+				secrets = append(secrets, secretDTO{Name: sn, Disabled: s.eng.SecretDisabled(svc.Name, name, sn), Hosts: ev.SecretHosts[sn]})
 			}
 			ed := envDTO{Name: name, Access: ev.Access.String(), Hosts: hosts, Disabled: ev.Disabled, Secrets: secrets}
 			if ev.SSH != nil {
@@ -406,6 +407,22 @@ func (s *Server) handleSecretEnabled(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.eng.SetSecretEnabled(b.Service, b.Env, b.Name, b.Enabled); err != nil {
+		httpErr(w, err)
+		return
+	}
+	ok(w)
+}
+
+// handleSecretHosts sets the hosts one secret is bound to (empty = unbound).
+func (s *Server) handleSecretHosts(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		Service, Env, Name string
+		Hosts              []string
+	}
+	if !decode(w, r, &b) {
+		return
+	}
+	if err := s.eng.SetSecretHosts(b.Service, b.Env, b.Name, b.Hosts); err != nil {
 		httpErr(w, err)
 		return
 	}

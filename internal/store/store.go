@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -28,6 +29,8 @@ type Store interface {
 	GetEnv(service, env string) (Env, bool)
 	SetSecretDisabled(service, env, name string, disabled bool) error
 	IsSecretDisabled(service, env, name string) bool
+	// SetSecretHosts binds a secret to hosts in one env; empty hosts unbinds it.
+	SetSecretHosts(service, env, name string, hosts []string) error
 
 	// Activity log.
 	AppendActivity(a Activity) (int64, error)
@@ -157,6 +160,9 @@ func (m *Memory) UpsertEnv(service string, env Env) error {
 			return err
 		}
 	}
+	if err := checkSecretHosts(env.SecretHosts); err != nil {
+		return err
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s, ok := m.services[service]
@@ -172,8 +178,68 @@ func (m *Memory) UpsertEnv(service string, env Env) error {
 	}
 	env.SSH, env.DB, env.WinRM = copySSH(env.SSH), copyDB(env.DB), copyWinRM(env.WinRM) // the caller keeps its own copy
 	env.API = copyAPI(env.API)
+	env.SecretHosts = copySecretHosts(env.SecretHosts)
 	s.Envs[env.Name] = env
 	return nil
+}
+
+// SetSecretHosts binds name to hosts in service/env (empty hosts = unbound). A
+// missing env is left alone: there is nothing to bind there.
+func (m *Memory) SetSecretHosts(service, env, name string, hosts []string) error {
+	if err := checkSecretHosts(map[string][]string{name: hosts}); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	s, ok := m.services[service]
+	if !ok {
+		return nil
+	}
+	e, ok := s.Envs[env]
+	if !ok {
+		return nil
+	}
+	e.SecretHosts = copySecretHosts(e.SecretHosts)
+	if len(hosts) == 0 {
+		delete(e.SecretHosts, name)
+	} else {
+		if e.SecretHosts == nil {
+			e.SecretHosts = map[string][]string{}
+		}
+		e.SecretHosts[name] = append([]string(nil), hosts...)
+	}
+	if len(e.SecretHosts) == 0 {
+		e.SecretHosts = nil
+	}
+	s.Envs[env] = e
+	return nil
+}
+
+// checkSecretHosts validates bindings like the allowlist: plain hosts only.
+func checkSecretHosts(b map[string][]string) error {
+	for name, hosts := range b {
+		if strings.TrimSpace(name) == "" {
+			return errors.New("secret binding without a secret name")
+		}
+		for _, h := range hosts {
+			if err := CheckHost(h); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// copySecretHosts deep-copies a binding map (nil stays nil).
+func copySecretHosts(b map[string][]string) map[string][]string {
+	if b == nil {
+		return nil
+	}
+	out := make(map[string][]string, len(b))
+	for k, v := range b {
+		out[k] = append([]string(nil), v...)
+	}
+	return out
 }
 
 func (m *Memory) DeleteEnv(service, env string) error {
@@ -364,6 +430,7 @@ func (m *Memory) GetEnv(service, env string) (Env, bool) {
 	e, ok := s.Envs[env]
 	e.SSH, e.DB, e.WinRM = copySSH(e.SSH), copyDB(e.DB), copyWinRM(e.WinRM) // don't hand out a pointer into the store
 	e.API = copyAPI(e.API)
+	e.SecretHosts = copySecretHosts(e.SecretHosts)
 	return e, ok
 }
 
@@ -502,6 +569,7 @@ func cloneService(s *Service) *Service {
 		v.Hosts = hosts
 		v.SSH, v.DB, v.WinRM = copySSH(v.SSH), copyDB(v.DB), copyWinRM(v.WinRM)
 		v.API = copyAPI(v.API)
+		v.SecretHosts = copySecretHosts(v.SecretHosts)
 		cp.Envs[k] = v
 	}
 	return cp

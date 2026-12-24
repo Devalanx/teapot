@@ -307,6 +307,7 @@ func (e *Engine) DeleteSecret(service, name string) error {
 	}
 	for env := range svc.Envs {
 		_ = e.store.SetSecretDisabled(service, env, name, false)
+		_ = e.store.SetSecretHosts(service, env, name, nil)
 		_ = e.vault.Delete(service, env, name)
 	}
 	return nil
@@ -405,6 +406,38 @@ func (e *Engine) SecretDisabled(service, env, name string) bool {
 	return e.store.IsSecretDisabled(service, env, name)
 }
 
+// SetSecretHosts binds a secret to the hosts it may be sent to in service/env
+// (human-only, console). Each host must already be allowed for the env; empty
+// hosts unbinds it. Teapot-minted tokens follow the env's allowlist instead.
+func (e *Engine) SetSecretHosts(service, env, name string, hosts []string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return errors.New("secret name is empty")
+	}
+	if minted(name) {
+		return fmt.Errorf("%s is minted by Teapot and goes to the API's allowed hosts", name)
+	}
+	en, ok := e.store.GetEnv(service, env)
+	if !ok {
+		return fmt.Errorf("environment %q not found for service %q", env, service)
+	}
+	var out []string
+	for _, h := range hosts {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" || slices.Contains(out, h) {
+			continue
+		}
+		if err := store.CheckHost(h); err != nil {
+			return err
+		}
+		if !slices.Contains(en.Hosts, h) {
+			return fmt.Errorf("%s isn't an allowed host of %s/%s — allow it first", h, service, env)
+		}
+		out = append(out, h)
+	}
+	return e.store.SetSecretHosts(service, env, name, out)
+}
+
 // RevealSecret returns a secret's value for the HUMAN console (loopback, token-
 // gated). The agent never gets this; the human is the trust root. ok=false if unset.
 func (e *Engine) RevealSecret(service, env, name string) (string, bool) {
@@ -418,6 +451,7 @@ func (e *Engine) RevealSecret(service, env, name string) (string, bool) {
 // flag). "If you can set it, you can unset it."
 func (e *Engine) UnsetSecret(service, env, name string) error {
 	_ = e.store.SetSecretDisabled(service, env, name, false)
+	_ = e.store.SetSecretHosts(service, env, name, nil)
 	return e.vault.Delete(service, env, name)
 }
 
@@ -451,6 +485,12 @@ func (e *Engine) RenameSecret(service, oldName, newName string) error {
 				_ = e.store.SetSecretDisabled(service, env, oldName, false)
 			}
 			_ = e.vault.Delete(service, env, oldName)
+		}
+		if hosts := svc.Envs[env].SecretHosts[oldName]; len(hosts) > 0 {
+			if err := e.store.SetSecretHosts(service, env, newName, hosts); err != nil {
+				return err
+			}
+			_ = e.store.SetSecretHosts(service, env, oldName, nil)
 		}
 	}
 	if svc.Auth != nil && svc.Auth.Secret == oldName {
@@ -752,6 +792,10 @@ func (e *Engine) callOnce(ctx context.Context, r CallRequest) (*CallResult, []Ne
 		if _, ok := guard.HostAllowed(r.URL, env.Hosts); !ok {
 			return e.deny(r, fmt.Sprintf("host %q is not allowed for %s/%s", host, r.Service, r.Env)), nil, nil
 		}
+	}
+	// A secret bound to hosts goes only there, whatever else the env allows.
+	if err := bindingErr(env.SecretHosts, r.Injections, r.URL); err != nil {
+		return e.deny(r, err.Error()), nil, nil
 	}
 
 	// oauth2_cc: the token URL's host must be allowed too (AC-29), before any
@@ -1058,13 +1102,18 @@ func fieldOr(v, def string) string {
 func loginOnly(name string) bool { return slices.Contains(reservedSecretNames, name) }
 
 func (e *Engine) inject(out *httpexec.Request, service, env string, injs []store.Injection) error {
-	return e.injectWith(out, injs, e.vaultGet(service, env), service+"/"+env)
+	en, _ := e.store.GetEnv(service, env)
+	return e.injectWith(out, injs, en.SecretHosts, e.vaultGet(service, env), service+"/"+env)
 }
 
 // injectWith places each injection's secret, read through get: the vault, or a
 // setup form's values for Test connection. oauth2_cc sends the minted token;
-// sigv4 is signed last (signAWS), once everything else is in place.
-func (e *Engine) injectWith(out *httpexec.Request, injs []store.Injection, get func(string) (string, bool), where string) error {
+// sigv4 is signed last (signAWS), once everything else is in place. bound is the
+// env's secret→hosts binding, checked against the request's host first.
+func (e *Engine) injectWith(out *httpexec.Request, injs []store.Injection, bound map[string][]string, get func(string) (string, bool), where string) error {
+	if err := bindingErr(bound, injs, out.URL); err != nil {
+		return err
+	}
 	for _, in := range injs {
 		switch strings.ToLower(in.Mode) {
 		case "sigv4":
@@ -1141,6 +1190,36 @@ func (e *Engine) injectWith(out *httpexec.Request, injs []store.Injection, get f
 		default:
 			return fmt.Errorf("unknown injection mode %q", in.Mode)
 		}
+	}
+	return nil
+}
+
+// bindingErr refuses a request that would send a secret to a host it isn't bound
+// to. An oauth2_cc client secret goes to its token URL; the minted tokens follow
+// the env's allowlist and are never bound. An unbound secret passes.
+func bindingErr(bound map[string][]string, injs []store.Injection, rawURL string) error {
+	for _, in := range injs {
+		target := rawURL
+		if strings.EqualFold(in.Mode, "oauth2_cc") {
+			target = in.TokenURL
+		}
+		for _, name := range requiredSecrets(in) {
+			if err := hostBound(bound, name, target); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// hostBound checks one secret against its bound hosts (guard.HostAllowed rules).
+func hostBound(bound map[string][]string, name, rawURL string) error {
+	hosts := bound[name]
+	if len(hosts) == 0 || minted(name) {
+		return nil
+	}
+	if h, ok := guard.HostAllowed(rawURL, hosts); !ok {
+		return fmt.Errorf("secret %q is bound to %s and is never sent to %q — add the host to the secret in Teapot if it belongs there", name, strings.Join(hosts, ", "), h)
 	}
 	return nil
 }

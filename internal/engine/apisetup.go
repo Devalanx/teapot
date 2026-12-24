@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -287,6 +288,21 @@ func (e *Engine) SetupAPIWith(s APISetup) error {
 	}
 	en, _ := e.store.GetEnv(s.Service, s.Env)
 	en.Name = s.Env
+	for name, hosts := range setupBindings(s, in) {
+		// A secret entered here is bound to the host(s) typed with it; one kept
+		// from before stays unbound unless it already was (no surprise refusals).
+		if _, entered := vals[name]; !entered && len(en.SecretHosts[name]) == 0 {
+			continue
+		}
+		if en.SecretHosts == nil {
+			en.SecretHosts = map[string][]string{}
+		}
+		for _, h := range hosts {
+			if !slices.Contains(en.SecretHosts[name], h) {
+				en.SecretHosts[name] = append(en.SecretHosts[name], h)
+			}
+		}
+	}
 	if !s.keepAPI {
 		en.API = api
 	}
@@ -312,6 +328,22 @@ func (e *Engine) SetupAPIWith(s APISetup) error {
 	e.needs = out
 	e.needMu.Unlock()
 	return nil
+}
+
+// setupBindings is what saving s binds: the auth secret to the host entered, an
+// OAuth2 client secret to its token URL's host. sigv4 keys only sign, never travel.
+func setupBindings(s APISetup, in *store.Injection) map[string][]string {
+	if in == nil || in.Mode == "sigv4" {
+		return nil
+	}
+	host := s.Host
+	if in.Mode == "oauth2_cc" {
+		host, _ = guard.HostAllowed(in.TokenURL, nil)
+	}
+	if host == "" {
+		return nil
+	}
+	return map[string][]string{in.Secret: {host}}
 }
 
 // TestAPI sends one GET to the form's base URL with its values (AC-32d). Nothing
@@ -351,7 +383,7 @@ func (e *Engine) TestAPI(ctx context.Context, s APISetup) (string, error) {
 		}
 		return msg
 	}
-	en := store.Env{Name: s.Env, Hosts: []string{s.Host}, API: api}
+	en := store.Env{Name: s.Env, Hosts: []string{s.Host}, API: api, SecretHosts: setupBindings(s, in)}
 	if in != nil && in.Mode == "oauth2_cc" {
 		if th, _ := guard.HostAllowed(in.TokenURL, nil); th != "" {
 			en.Hosts = append(en.Hosts, th)
@@ -368,7 +400,7 @@ func (e *Engine) TestAPI(ctx context.Context, s APISetup) (string, error) {
 	}
 	out := httpexec.Request{Method: "GET", URL: base, Headers: map[string]string{}, TLS: rt.tls, Dial: rt.dial}
 	if in != nil {
-		if err := e.injectWith(&out, []store.Injection{*in}, get, s.Service+"/"+s.Env); err != nil {
+		if err := e.injectWith(&out, []store.Injection{*in}, en.SecretHosts, get, s.Service+"/"+s.Env); err != nil {
 			return "", errors.New(mask(err.Error()))
 		}
 		if in.Mode == "sigv4" {

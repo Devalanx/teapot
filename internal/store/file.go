@@ -214,6 +214,9 @@ func (f *File) SetAlwaysApproved(key string, on bool) error {
 func (f *File) SetSecretDisabled(service, env, name string, disabled bool) error {
 	return f.mutate(func() error { return f.Memory.SetSecretDisabled(service, env, name, disabled) })
 }
+func (f *File) SetSecretHosts(service, env, name string, hosts []string) error {
+	return f.mutate(func() error { return f.Memory.SetSecretHosts(service, env, name, hosts) })
+}
 func (f *File) DeleteEnv(service, env string) error {
 	return f.mutate(func() error { return f.Memory.DeleteEnv(service, env) })
 }

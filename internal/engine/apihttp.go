@@ -236,6 +236,9 @@ func (e *Engine) fetchClientToken(ctx context.Context, service, env string, en s
 	if th, ok := guard.HostAllowed(in.TokenURL, en.Hosts); !ok || len(en.Hosts) == 0 {
 		return "", time.Time{}, fmt.Errorf("the token URL's host %q is not allowed for %s/%s", th, service, env)
 	}
+	if err := hostBound(en.SecretHosts, in.Secret, in.TokenURL); err != nil {
+		return "", time.Time{}, err
+	}
 	secret, ok := get(in.Secret)
 	if !ok {
 		return "", time.Time{}, fmt.Errorf("%s is not set", in.Secret)
