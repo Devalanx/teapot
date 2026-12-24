@@ -173,6 +173,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sql/test", s.guard(s.handleSQLTest))
 	s.mux.HandleFunc("POST /api/sql/setup", s.guard(s.handleSQLSetup))
 	s.mux.HandleFunc("POST /api/sql/user-delete", s.guard(s.handleSQLUserDelete))
+	s.mux.HandleFunc("POST /api/winrm/cert", s.guard(s.handleWinRMCert))
+	s.mux.HandleFunc("POST /api/winrm/test", s.guard(s.handleWinRMTest))
+	s.mux.HandleFunc("POST /api/winrm/setup", s.guard(s.handleWinRMSetup))
+	s.mux.HandleFunc("POST /api/winrm/user-delete", s.guard(s.handleWinRMUserDelete))
 	s.mux.HandleFunc("POST /api/envs", s.guard(s.handleEnvs))
 }
 

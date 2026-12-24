@@ -41,6 +41,7 @@ type envDTO struct {
 	Via      string              `json:"via,omitempty"`   // jump host "service/env"
 	Login    *engine.SSHUserInfo `json:"login,omitempty"` // SSH login details (no secret values)
 	DB       *dbDTO              `json:"db,omitempty"`    // database login (no secret values)
+	WinRM    *winrmDTO           `json:"winrm,omitempty"` // Windows login (no secret values)
 	Secrets  []secretDTO         `json:"secrets"`
 }
 
@@ -55,6 +56,17 @@ type dbDTO struct {
 	TLS      string   `json:"tls"`
 	CertPin  string   `json:"cert_pin,omitempty"`
 	CA       string   `json:"ca,omitempty"`
+	ReadOnly []string `json:"read_only,omitempty"`
+}
+
+// winrmDTO is a Windows login for the console. The certificate pin is public;
+// the password never leaves the vault.
+type winrmDTO struct {
+	Addr     string   `json:"addr"`
+	User     string   `json:"user"`
+	Login    string   `json:"login,omitempty"`
+	HTTP     bool     `json:"http,omitempty"`
+	CertPin  string   `json:"cert_pin,omitempty"`
 	ReadOnly []string `json:"read_only,omitempty"`
 }
 type secretDTO struct {
@@ -114,6 +126,12 @@ func (s *Server) handleState(w http.ResponseWriter, r *http.Request) {
 					TLS: db.TLS, CertPin: db.CertPin, CA: db.CA, ReadOnly: db.ReadOnly}
 				if db.Via != nil {
 					ed.Via = db.Via.String()
+				}
+			}
+			if wr := ev.WinRM; wr != nil {
+				ed.WinRM = &winrmDTO{Addr: wr.Addr, User: wr.User, Login: wr.Login, HTTP: wr.HTTP, CertPin: wr.CertPin, ReadOnly: wr.ReadOnly}
+				if wr.Via != nil {
+					ed.Via = wr.Via.String()
 				}
 			}
 			sd.Envs = append(sd.Envs, ed)
