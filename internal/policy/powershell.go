@@ -116,7 +116,7 @@ func psWriteParam(a string) bool {
 	return false
 }
 
-// psSplit splits s on | outside quotes; quoted text becomes '' so callers see
+// psSplit splits s on | outside quotes; quoted text becomes an empty string so callers see
 // only code. write: a psWrite character outside quotes, a newline anywhere, or
 // $( or a backtick inside "…" (PowerShell runs or escapes them there). ok is
 // false for an unterminated quote.
