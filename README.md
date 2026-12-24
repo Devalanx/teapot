@@ -65,6 +65,8 @@ Teapot sits between the agent and your infrastructure.
 
 ## Features
 
+Teapot ships SSH, HTTP and SQL. Other protocols come as add-ons.
+
 ### SSH, done safely
 - **Run commands** on any server — the agent never handles the login.
 - **`sudo` without exposing the password** — Teapot types it for the agent.
@@ -88,6 +90,32 @@ Teapot sits between the agent and your infrastructure.
   with a secret attached, and SSH logins can never be sent over HTTP.
 - Login flows that mint short-lived tokens run on their own — the agent just calls
   the API.
+
+### Databases
+- **Postgres, MySQL / MariaDB and SQL Server** — the agent sends a query, Teapot
+  logs in for it and returns the rows as JSON.
+- **Reads are checked as reads.** A query classified as a read runs in a read-only
+  transaction on Postgres and MySQL; writes and deletes follow the access level.
+- **Passwords, client certificates or Windows (domain) logins**, kept in the vault.
+  Paste a connection URL and the setup form fills itself in; the URL is never
+  stored.
+- **Certificate pinning** — you confirm the server's TLS certificate once; a change
+  is blocked. Databases can also be reached through an SSH jump host.
+- **Secrets only as parameters** — `{{secret.NAME}}` is bound as a query parameter,
+  never pasted into the SQL text.
+
+```json
+{"service":"shop","user":"app_ro","query":"SELECT id, total FROM orders WHERE id = $1","params":[42]}
+```
+
+> **Give the agent a login with only the permissions it needs** — e.g.
+> `db_datareader` on SQL Server, a read-only role on Postgres or MySQL. Teapot's
+> read/write check is a convenience on top of those permissions, not a guarantee:
+> T-SQL can run several statements without a `;`, and on SQL Server reads rely on
+> the check alone. Problems that exist the same way when you query the database
+> directly (permissions, transaction behaviour, side effects the server allows)
+> are the database's to solve; Teapot answers for its own checks and for reporting
+> truthfully — for example, a timed-out write is reported as *outcome unknown*.
 
 ### Secrets that stay secret
 - Encrypted, write-only vault — there is no way for the agent to read a value back.
@@ -122,7 +150,8 @@ Approve once, for the session, for a few minutes, or always — or deny.
 ### A desktop app that stays out of the way
 - **Setup forms appear only when needed** — when the agent reaches a server Teapot
   doesn't know yet.
-- Search, one **+ New** button for servers and APIs, services grouped by type.
+- Search, one **+ New** button for servers, databases and APIs, services grouped
+  by type.
 - Per-server **Users** tab: login method, environment and trust level at a glance;
   edit or remove in one click.
 - Per-server **Activity** and **Approvals**, light and dark themes.
@@ -186,7 +215,7 @@ Teapot's window opens, you enter the login once, and the agent carries on.
 <summary><b>Technical reference</b> — agent tools, CLI, data, tests</summary>
 
 **Agent tools (MCP):** `list_services`, `ssh_setup`, `ssh_exec`, `ssh_upload`,
-`ssh_download`, `ssh_copy`, `call`, `secret_set`, `result_read`.
+`ssh_download`, `ssh_copy`, `sql_query`, `call`, `secret_set`, `result_read`.
 Answers: `allow`, `ask` (user is approving — retry), `setup` (user is filling in the
 setup form — retry), `deny`.
 
@@ -215,7 +244,7 @@ server and fuzz tests for masking and command classification).
 - [ ] Per-user access for APIs
 - [ ] Permissions per agent and project — who may use which server, user or command
 - [ ] Environment tags (e.g. `customer-x`, `eu`)
-- [ ] Database access — safe queries on Postgres and MySQL
+- [x] Database access — safe queries on Postgres, MySQL and SQL Server
 
 **Security**
 - [ ] Run Teapot as a separate OS user, so the agent can't read its files at all
