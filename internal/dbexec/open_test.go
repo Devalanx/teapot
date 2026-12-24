@@ -42,7 +42,10 @@ func TestPostgresConfigIgnoresPGEnv(t *testing.T) {
 // Decision 3: whatever address a driver asks for, the pinned one is dialed.
 func TestPinnedDialIgnoresAskedAddress(t *testing.T) {
 	var asked []string
-	dial := func(_ context.Context, n, a string) (net.Conn, error) { asked = append(asked, n+" "+a); return nil, net.ErrClosed }
+	dial := func(_ context.Context, n, a string) (net.Conn, error) {
+		asked = append(asked, n+" "+a)
+		return nil, net.ErrClosed
+	}
 	d := pinned(Target{Addr: "db.test:5432"}, dial)
 	_, _ = d(context.Background(), "tcp", "10.0.0.9:5432")
 	if len(asked) != 1 || asked[0] != "tcp db.test:5432" {

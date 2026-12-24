@@ -31,11 +31,11 @@ func identChar(c byte) bool {
 	return c == '_' || c == '$' || c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= 0x80
 }
 
-// sqlStatements removes comments, replaces string literals with '' and splits on
-// ; outside quotes. Quoted identifiers are kept (bracketed ones as [x]). ok is
-// false when the text can't be read with certainty: a quote or comment that
-// never ends, or a backslash in a Postgres string (E'' escapes make its end
-// depend on server settings).
+// sqlStatements removes comments, replaces each string literal with an empty
+// one and splits on ; outside quotes. Quoted identifiers are kept (bracketed
+// ones as [x]). ok is false when the text can't be read with certainty: a quote
+// or comment that never ends, or a backslash in a Postgres string (E-string
+// escapes make its end depend on server settings).
 func sqlStatements(engine, q string) (stmts []string, ok bool) {
 	var cur strings.Builder
 	flush := func() {
