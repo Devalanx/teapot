@@ -38,7 +38,8 @@ func TestRunSendsScriptOverStdin(t *testing.T) {
 	if line != string(wrap("Get-Date", "data")) {
 		t.Fatalf("line %q", line)
 	}
-	if got := strings.Join(f.actions, ","); !strings.HasPrefix(got, "Create,Command,Send") || !strings.HasSuffix(got, "Delete") {
+	// Receive polls run alongside Send, so only the order that matters is checked.
+	if got := strings.Join(f.actions, ","); !strings.HasPrefix(got, "Create,Command,") || !strings.Contains(got, ",Send") || !strings.HasSuffix(got, "Delete") {
 		t.Fatalf("actions %s", got)
 	}
 	for _, a := range asked() { // AC-22: only the pinned address
