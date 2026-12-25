@@ -158,7 +158,7 @@ const (
 	// srcDesktop: `teapot ui` started by the desktop app with TEAPOT_UNLOCK_KEYCHAIN=1:
 	// keychain, then the deprecated plain-text file.
 	//
-	// Residual risk (PLAN_PHASE6 D1): nothing stops an agent from setting the same
+	// Residual risk: nothing stops an agent from setting the same
 	// flag and reading the console URL `ui --no-open` prints, which gives it the
 	// human's console. On Linux this adds little — any same-user process can already
 	// read a Secret Service entry (or the plain file) directly — but on macOS/Windows

@@ -25,3 +25,6 @@ daemon.env
 
 # Electron desktop shell deps
 desktop/node_modules/
+
+# internal planning docs (kept outside the repo)
+.decibel/

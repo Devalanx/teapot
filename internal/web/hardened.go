@@ -15,7 +15,7 @@ import (
 	"github.com/elitesoft/teapot/internal/vault"
 )
 
-// Hardened mode (PLAN_PHASE6 E): the console runs inside the `teapot` system
+// Hardened mode: the console runs inside the `teapot` system
 // user's daemon. There are no launch codes — any process of the human (the agent
 // included) could ask for one — so the only way in is typing the vault passphrase.
 // A right passphrase unlocks the vault if it is locked and returns the session token.

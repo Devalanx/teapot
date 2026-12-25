@@ -1,4 +1,4 @@
-// Package hardened is Teapot's hardened mode (PLAN_PHASE6 E, Linux + systemd): the
+// Package hardened is Teapot's hardened mode (Linux + systemd): the
 // broker runs as its own system user `teapot` (`teapot daemon`), so the human's
 // processes — and the agent among them — can't read the vault or mint console
 // sessions. The agent reaches it through `teapot mcp`, which becomes a byte-for-byte

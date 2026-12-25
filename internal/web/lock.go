@@ -8,8 +8,8 @@ import (
 	"github.com/elitesoft/teapot/internal/keychain"
 )
 
-// Unlock is how the console reaches the keychain and the legacy passphrase file
-// (PLAN_PHASE6 D1/D2). Zero value: no keychain, no legacy file.
+// Unlock is how the console reaches the keychain and the legacy passphrase file.
+// Zero value: no keychain, no legacy file.
 type Unlock struct {
 	Keychain   keychain.Store
 	Account    string // keychain account (the data dir)

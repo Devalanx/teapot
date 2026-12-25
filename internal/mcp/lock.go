@@ -10,8 +10,8 @@ import (
 	"github.com/elitesoft/teapot/internal/engine"
 )
 
-// addGated registers a tool whose every call goes through the engine's idle lock
-// (PLAN_PHASE6 D2): it counts as activity, and while the vault is locked the agent
+// addGated registers a tool whose every call goes through the engine's idle lock:
+// it counts as activity, and while the vault is locked the agent
 // gets decision "setup" telling it the user must unlock Teapot — the tool never runs.
 func addGated[In, Out any](s *msdk.Server, eng *engine.Engine, t *msdk.Tool, h msdk.ToolHandlerFor[In, Out]) {
 	msdk.AddTool(s, t, func(ctx context.Context, ss *msdk.ServerSession, p *msdk.CallToolParamsFor[In]) (*msdk.CallToolResultFor[Out], error) {

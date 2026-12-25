@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// Idle lock (PLAN_PHASE6 D2): after a stretch with no human console action and no
+// Idle lock: after a stretch with no human console action and no
 // agent call, the engine forgets the vault key. Calls already running finish; new
 // agent calls get a "vault locked" setup need until the human unlocks.
 

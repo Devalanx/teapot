@@ -32,7 +32,7 @@ import (
 	"github.com/elitesoft/teapot/internal/web"
 )
 
-// Hardened mode (PLAN_PHASE6 E): see internal/hardened.
+// Hardened mode: see internal/hardened.
 
 // dataFiles are what moves between the human's data dir and the daemon's.
 var dataFiles = []string{"store.json", "vault.bin", "audit.log"}

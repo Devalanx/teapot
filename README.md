@@ -376,7 +376,6 @@ account = that folder's path.
 **Build & test:** `go build ./...` · `go test -race ./...` (includes an in-process SSH
 server and fuzz tests for masking and command classification).
 
-**Design doc:** [`docs/REDESIGN.md`](docs/REDESIGN.md) (design and threat model).
 
 </details>
 
