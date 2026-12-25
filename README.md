@@ -6,30 +6,77 @@
 
 ### Let AI agents work on your servers and APIs — without ever giving them your passwords.
 
+[![Release](https://img.shields.io/github/v/release/Devalanx/teapot)](https://github.com/Devalanx/teapot/releases)
+[![License: AGPL-3.0](https://img.shields.io/badge/license-AGPL--3.0-blue)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20macOS%20%7C%20Windows-lightgrey)
+
 Teapot is a credential broker for AI coding agents. The agent asks; Teapot logs in,
 does the work, and hands back the result with every secret masked.
 **You keep the keys. The agent keeps working.**
+
+[Install](#install) · [How it works](#how-it-works) · [Features](#features) · [Security](#security-model) · [Reference](#reference)
+
+<img src="docs/screenshot-popup.png" width="340" alt="Teapot's corner popup asking for an API's login">
+
+<sub>When an agent reaches something new, Teapot asks you in a small corner popup — only the fields that request needs.</sub>
 
 </div>
 
 ---
 
-## The problem
+## Install
 
-AI agents are now good enough to deploy code, restart services, read logs and call
-production APIs. To do that, they need access — and today that usually means
-pasting a password into the chat, putting a token in a config file, or letting the
-agent run `ssh` with your keys.
+**1. Install**
 
-Every one of those choices leaks:
+| | |
+|---|---|
+| macOS, Linux (Homebrew) | `brew install devalanx/tap/teapot` |
+| Windows | `winget install Devalanx.Teapot` |
+| Debian, Ubuntu | download the `.deb` from the [releases page](https://github.com/Devalanx/teapot/releases), then `sudo apt install ./teapot_*.deb` |
+| Fedora, RHEL | download the `.rpm` from the [releases page](https://github.com/Devalanx/teapot/releases), then `sudo dnf install ./teapot-*.rpm` |
 
-- Secrets end up in **chat transcripts, logs and model context** — forever.
-- The agent can send a credential **anywhere**, including somewhere it was tricked
-  into by a malicious web page or log line (prompt injection).
-- There is **no record** of what was run, and **no moment to say "wait"** before a
-  destructive command on production.
+**2. Connect it to Claude Code**
 
-## The Teapot way
+```sh
+teapot setup
+```
+
+This installs the `teapot` skill, the guard hook that sends SSH and credentialed API
+calls through Teapot, deny rules that keep agents away from the vault and `~/.ssh`,
+and registers the MCP server. Needs python3 for the guard hook. Safe to re-run.
+Restart open Claude Code sessions afterwards.
+
+On Linux every package includes the desktop app: Teapot appears in your app menu
+(`teapot app` opens it), and requests pop up in the corner of the screen. On macOS
+and Windows the packages are command-line only for now, and Teapot opens its window
+in Chrome/Chromium (or your browser).
+
+**3. Try it**
+
+Ask your agent: *"Check disk space on 203.0.113.10 as root."*
+Teapot's window opens, you enter the login once, and the agent carries on.
+
+**Unlock without typing the passphrase** (optional)
+
+Teapot can keep the passphrase in your OS keychain so you don't type it each time —
+your OS keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on
+Windows), not a file:
+
+```sh
+teapot unlock --remember     # asks for the passphrase once; `teapot unlock --forget` undoes it
+```
+
+After 12 hours with no agent call and nothing done in the window, Teapot forgets the
+key; the window then asks you to unlock (`TEAPOT_IDLE_LOCK=8h` changes the time,
+`0` turns it off). An older setup that keeps the passphrase in a plain file still
+works, but the window shows a warning with a one-click "Move to keychain".
+
+Secrets are not synced between machines: on a new laptop, agents ask for each
+login or token the first time they need it.
+
+---
+
+## How it works
 
 Teapot sits between the agent and your infrastructure.
 
@@ -50,7 +97,22 @@ Teapot sits between the agent and your infrastructure.
 
 ---
 
-## Why teams use Teapot
+## Why Teapot
+
+AI agents are now good enough to deploy code, restart services, read logs and call
+production APIs. To do that, they need access — and today that usually means
+pasting a password into the chat, putting a token in a config file, or letting the
+agent run `ssh` with your keys.
+
+Every one of those choices leaks:
+
+- Secrets end up in **chat transcripts, logs and model context** — forever.
+- The agent can send a credential **anywhere**, including somewhere it was tricked
+  into by a malicious web page or log line (prompt injection).
+- There is **no record** of what was run, and **no moment to say "wait"** before a
+  destructive command on production.
+
+### What you get
 
 | | |
 |---|---|
@@ -216,21 +278,7 @@ Teapot tells connected agents how to use it, ships with an agent skill, and can
 optionally block raw `ssh`/`scp`, credentialed `curl`, and any shell access to
 Teapot's own files and your private keys — so the safe path is also the only path.
 
-> **Know the limit.** The agent runs as your OS user. The guard hook and the
-> agent's file-permission rules keep it away from Teapot's vault and your keys,
-> but a determined process running as you can always read your own files. For
-> hard isolation on Linux, use [hardened mode](#hardened-mode-linux).
-
 ---
-
-## Who it's for
-
-- **Developers** who want an AI assistant to deploy, debug and maintain servers
-  without handing over root passwords.
-- **DevOps and platform teams** who need AI help on infrastructure *with* guardrails
-  and an audit trail.
-- **Security-minded organisations** that want to adopt AI agents without accepting
-  credential sprawl.
 
 ## How it compares
 
@@ -244,64 +292,23 @@ Teapot's own files and your private keys — so the safe path is also the only p
 
 ---
 
-## Get started
+## Who it's for
 
-**1. Install Teapot**
+- **Developers** who want an AI assistant to deploy, debug and maintain servers
+  without handing over root passwords.
+- **DevOps and platform teams** who need AI help on infrastructure *with* guardrails
+  and an audit trail.
+- **Security-minded organisations** that want to adopt AI agents without accepting
+  credential sprawl.
 
-| | |
-|---|---|
-| macOS, Linux (Homebrew) | `brew install devalanx/tap/teapot` |
-| Windows | `winget install Devalanx.Teapot` |
-| Debian, Ubuntu | download the `.deb` from the [releases page](https://github.com/Devalanx/teapot/releases), then `sudo apt install ./teapot_*.deb` |
-| Fedora, RHEL | download the `.rpm` from the [releases page](https://github.com/Devalanx/teapot/releases), then `sudo dnf install ./teapot-*.rpm` |
+---
 
-**2. Connect it to Claude Code**
+## Security model
 
-```sh
-teapot setup
-```
-
-This installs the `teapot` skill, the guard hook that sends SSH and credentialed API
-calls through Teapot, deny rules that keep agents away from the vault and `~/.ssh`,
-and registers the MCP server. Needs python3 for the guard hook. Safe to re-run.
-Restart open Claude Code sessions afterwards.
-
-On Linux every package includes the desktop app: Teapot appears in your app menu
-(`teapot app` opens it), and requests pop up in the corner of the screen. On macOS
-and Windows the packages are command-line only for now, and Teapot opens its window
-in Chrome/Chromium (or your browser).
-
-From source, with the desktop app (Linux):
-
-```sh
-git clone git@github.com:Devalanx/teapot.git && cd teapot
-./install.sh
-```
-
-`install.sh` builds Teapot into `~/.local/bin`, installs the desktop app, and sets up
-Claude Code: the MCP server, the `teapot` skill, the guard hook that sends SSH and
-credentialed API calls through Teapot, and deny rules that keep agents away from the
-vault and `~/.ssh`. It's safe to re-run after `git pull`. Needs Go, python3, and
-Node/npm for the desktop app (`./install.sh --no-app` skips it).
-
-Then let Teapot unlock without you typing the passphrase each time — it goes into
-your OS keychain (Secret Service on Linux, Keychain on macOS, Credential Manager on
-Windows), not a file:
-
-```sh
-teapot unlock --remember     # asks for the passphrase once; `teapot unlock --forget` undoes it
-```
-
-After 12 hours with no agent call and nothing done in the window, Teapot forgets the
-key; the window then asks you to unlock (`TEAPOT_IDLE_LOCK=8h` changes the time,
-`0` turns it off). An older setup that keeps the passphrase in a plain file still
-works, but the window shows a warning with a one-click "Move to keychain".
-
-Secrets are not synced between machines: on a new laptop, agents ask for each
-login or token the first time they need it.
-
-Then just ask your agent: *"Check disk space on 203.0.113.10 as root."*
-Teapot's window opens, you enter the login once, and the agent carries on.
+> **Know the limit.** The agent runs as your OS user. The guard hook and the
+> agent's file-permission rules keep it away from Teapot's vault and your keys,
+> but a determined process running as you can always read your own files. For
+> hard isolation on Linux, use [hardened mode](#hardened-mode-linux).
 
 ### Hardened mode (Linux)
 
@@ -330,6 +337,25 @@ console — the service can't read `~/.ssh` or anything else in your home, so
 `ssh_copy` can't reach your files either; and an agent can make the login wait by
 spamming wrong passphrases. `sudo teapot hardened uninstall` switches back (your
 data stays in `/var/lib/teapot` and it prints how to move it home; `--purge` deletes it).
+
+---
+
+## Reference
+
+### Build from source
+
+With the desktop app (Linux), from a checkout:
+
+```sh
+git clone https://github.com/Devalanx/teapot.git && cd teapot
+./install.sh
+```
+
+`install.sh` builds Teapot into `~/.local/bin`, installs the desktop app, and sets up
+Claude Code: the MCP server, the `teapot` skill, the guard hook that sends SSH and
+credentialed API calls through Teapot, and deny rules that keep agents away from the
+vault and `~/.ssh`. It's safe to re-run after `git pull`. Needs Go, python3, and
+Node/npm for the desktop app (`./install.sh --no-app` skips it).
 
 <details>
 <summary><b>Technical reference</b> — agent tools, CLI, data, tests</summary>
