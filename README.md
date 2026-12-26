@@ -282,7 +282,7 @@ Teapot's own files and your private keys — so the safe path is also the only p
 
 ## How it compares
 
-| | Paste secrets into chat | Secret manager (Doppler, 1Password, Vault) | Access gateway (Teleport, Boundary) | **Teapot** |
+| | Paste secrets into chat | Password manager or OS keychain (1Password, macOS Keychain, Vault) | Access gateway (Teleport, Boundary) | **Teapot** |
 |---|:---:|:---:|:---:|:---:|
 | Agent never sees the secret | ❌ | ❌ (hands it to the process) | ✅ | ✅ |
 | Masks secrets in what comes back | ❌ | ❌ | ❌ | ✅ |
